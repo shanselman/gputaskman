@@ -804,6 +804,8 @@ class ReadDeviceTests(unittest.TestCase):
             self.assertEqual(data["backend"], "drm")
             for key in ("vram_total", "vram_used", "shared_used", "attributed"):
                 self.assertIsNone(data[key])
+            self.assertIsNone(data["adapter"]["dedicated_vram"])
+            self.assertIsNone(data["adapter"]["shared_system"])
             self.assertEqual(data["processes"], [])
             self.assertEqual(data["device"]["driver_model"], "radeon")
             self.assertEqual((data["device"]["temp"], data["device"]["gfx_clock"]), (57, 270))
