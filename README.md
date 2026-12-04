@@ -261,9 +261,9 @@ During generation the TUI showed the server at 96% GPU% against 95% from
 
 **Older AMD GPUs on the Linux `radeon` driver** are listed by name and can report the card-local
 hwmon temperature and GPU clock when the kernel exposes them. The driver does not provide usable
-device or per-process memory and GPU-load counters to gputaskman, so GPU process listings and those
-counters remain unavailable rather than being guessed. This path is fixture-tested, not yet validated
-on Radeon hardware.
+device or per-process memory and GPU-load counters to gputaskman, so those counters remain unavailable
+rather than being guessed. Processes holding a DRM device may still be listed, but their GPU memory
+and load are unknown. This path is fixture-tested, not yet validated on Radeon hardware.
 
 **ARM Mali GPUs on native Linux** are detected with the upstream `panfrost` and `panthor` DRM
 drivers, including render-only devices. This does not support proprietary `/dev/mali*` drivers or

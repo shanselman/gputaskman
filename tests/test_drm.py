@@ -772,6 +772,7 @@ class ReadDeviceTests(unittest.TestCase):
     def test_radeon_collector_reports_unknown_memory_and_displays_hwmon(self):
         from gputaskman import collector, report
         from gputaskman.app import GpuTaskManager
+        from gputaskman.procinfo import ProcDetail
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -785,14 +786,19 @@ class ReadDeviceTests(unittest.TestCase):
             (hwmon / "freq1_input").write_text("270000000\n")
             proc = root / "proc"
             proc.mkdir()
+            _write_fd(proc, 10, 3, "drm-driver:\tradeon\ndrm-client-id:\t7\n"
+                                  "drm-pdev:\t0000:01:00.0\ndrm-resident-vram:\t8 MiB\n"
+                                  "drm-engine-gfx:\t100 ns\n")
             counters = drm.DrmCounters(drm.cards(str(root / "drm")), proc=str(proc))
             wrapper = SimpleNamespace(drm=counters, sample=counters.sample, close=counters.close)
+            inspector = Mock()
+            inspector.get.return_value = ProcDetail(pid=10, name="graphics-app")
             with (patch.object(collector, "BACKEND", "nvml"),
                   patch.object(collector, "GpuCounters", return_value=wrapper),
                   patch.object(collector, "Nvml"),
                   patch.object(collector, "AmdSmi"),
                   patch.object(collector, "Adl"),
-                  patch.object(collector, "ProcInspector"),
+                  patch.object(collector, "ProcInspector", return_value=inspector),
                   patch.object(collector.os, "uname", return_value=SimpleNamespace(release="test"), create=True)):
                 monitor = collector.Collector(adapters=drm.adapters(counters.cards), host=False)
                 try:
@@ -806,11 +812,16 @@ class ReadDeviceTests(unittest.TestCase):
                 self.assertIsNone(data[key])
             self.assertIsNone(data["adapter"]["dedicated_vram"])
             self.assertIsNone(data["adapter"]["shared_system"])
-            self.assertEqual(data["processes"], [])
+            self.assertEqual(len(data["processes"]), 1)
+            process = data["processes"][0]
+            self.assertEqual(process["name"], "graphics-app")
+            self.assertFalse(process["vram_attributed"])
+            self.assertIsNone(process["vram_bytes"])
+            self.assertIsNone(process["gpu_pct"])
             self.assertEqual(data["device"]["driver_model"], "radeon")
             self.assertEqual((data["device"]["temp"], data["device"]["gfx_clock"]), (57, 270))
             self.assertIsNone(data["device"]["util_gpu"])
-            self.assertIn("GPU processes and attributed memory are unavailable", data["counter_status"])
+            self.assertIn("per-process GPU memory and load attribution are unavailable", data["counter_status"])
 
             text = report.dump(snap, as_json=False)
             self.assertIn("VRAM N/A / N/A", text)

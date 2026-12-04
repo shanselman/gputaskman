@@ -489,7 +489,7 @@ class Collector:
                 snap.process_memory_available = False
                 snap.counter_status = (
                     "The Linux radeon driver does not provide usable GPU memory or load counters; "
-                    "GPU processes and attributed memory are unavailable."
+                    "per-process GPU memory and load attribution are unavailable."
                 )
             if nv is not None and nv.source == "Mali DRM":
                 snap.counter_status = (
