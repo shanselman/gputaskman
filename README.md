@@ -1231,7 +1231,8 @@ reading is NVML's memory-activity percentage, **not measured bandwidth in GB/s**
 | vLLM | Recognized launch/worker signatures; `/v1/models` identifiers from an own listener or a verified parent, labelled API-reported, never worker residency or memory placement. Running/waiting requests and KV-cache pool usage from `/metrics`, labelled runtime-reported for the server's engine, not per worker, per GPU or GPU memory. Prompt and generation token rates derived from two `/metrics` counter readings (null until then). Fixture-tested, including a real lightweight child process and HTTP listener; live Linux single-GPU and TP hardware **not validated** |
 | Foundry Local | Recognized `foundrylocald` daemon; `/models/loaded` IDs from its own listener, labelled API-reported. No catalog-as-loaded fallback, model byte estimates or per-GPU placement claim. Live-checked with Foundry Local 0.14 on Snapdragon; see below |
 | stable-diffusion.cpp (`--diffusion-model`) | Diffusion, text-encoder and VAE files from launch arguments; no LLM memory breakdown |
-| Hugging Face cache | `models--org--repo` snapshot paths are named `org/repo`. A blob is named the same way when a snapshot symlink lists it as `model.safetensors` (or a numbered shard); the blob file is not read |
+| Hugging Face cache | `models--org--repo` snapshot paths are named `org/repo`. A blob is named the same way when a snapshot symlink lists it as `model.safetensors`, `pytorch_model.bin`, or a numbered shard of either; the blob file is not read |
+| PyTorch | With `libtorch` loaded, a mapped `model.safetensors` or `pytorch_model.bin` (including a numbered shard, or a cache blob named as above) is named from its folder or that repo. On a PyTorch process, or a `torchrun` / `accelerate` command, the last `--model_name_or_path`, `--pretrained_model_name_or_path`, or `--model` that is a repo id or a real path is `cmdline` evidence only for a mapped file it matches. Any other value of that flag is the launch argument alone (`torch_model` in JSON, no size). On a process that is not PyTorch, the name-or-path flags stay path arguments. Live on an M2 Ultra (macOS 26.7.1, torch 2.15.0): a process that mapped `Tiny/model.safetensors` and copied one tensor to MPS had 33,718,272 bytes of measured Metal memory; the 4,194,380-byte file was shown as Tiny, with sources `mapped` and `cmdline`. Repo-id and `torchrun` paths are fixture-tested |
 | MLX | With `libmlx` loaded, or an `mlx_lm` / `mlx_vlm` command, the last `--model` is a launch argument (`mlx_model` in JSON, no size). A mapped `model.safetensors` (including a numbered shard or a cache blob named as above) is named from its folder or that repo, and a matching `--model` is `cmdline` evidence for that file. Live on an M2 Ultra (macOS 26.7.1, mlx 0.32.5, mlx-lm 0.32.2): `mlx_lm.server --model mlx-community/SmolLM-135M-Instruct-4bit` reported 79,331,328 GPU bytes and the launch argument, with `model_files` empty. The mapped-file path is fixture-tested |
 | Other AI runtimes | DLL detection, plus model files installed with the app (marked *not proven loaded*) |
 | Unknown apps / custom server flags | Validated model-like file paths in launch arguments, marked `path-arg` (*not proven loaded*); no runtime tag required |
@@ -1659,7 +1660,7 @@ downloads are bundled in this repository.
 
 ## Next
 
-- Model identity for non-GGUF runtimes (ONNX Runtime, PyTorch, TensorRT) beyond installed candidates.
+- Model identity for non-GGUF runtimes (ONNX Runtime, TensorRT) beyond installed candidates.
 - Explicit provenance and availability for every counter and estimate.
 - Reliable multi-GPU matching and per-device model placement.
 - NVIDIA TCC-mode GPUs: per-process load and model breakdowns, which
