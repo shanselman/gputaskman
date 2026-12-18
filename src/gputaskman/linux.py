@@ -163,9 +163,10 @@ PROC_PID_INIT_INO = 0xEFFFFFFC  # the kernel's fixed inode number for the initia
 
 @lru_cache(maxsize=1)
 def in_child_pid_namespace() -> bool | None:
-    """True inside a container with its own PID namespace, where NVML reports host PIDs. False in the host
-    namespace (bare metal, or a container run with --pid=host), where NVML's PIDs are this /proc's PIDs.
-    None when it can't be told."""
+    """True inside a container with its own PID namespace, where NVML may report host PIDs (some drivers
+    report this namespace's PIDs instead; see _nvml_pids_are_local). False in the host namespace (bare
+    metal, or a container run with --pid=host), where NVML's PIDs are this /proc's PIDs. None when it
+    can't be told."""
     try:
         link = os.readlink("/proc/self/ns/pid")  # "pid:[4026531836]"
         return int(link.split("[", 1)[1].rstrip("]")) != PROC_PID_INIT_INO
@@ -227,8 +228,38 @@ def has_cuda(pid: int) -> bool:
         return False
 
 
+@lru_cache(maxsize=1)
+def nvidia_module_flavor() -> str | None:
+    """"open" or "proprietary" from /proc/driver/nvidia/version (readable inside containers), None when unknown.
+
+    Inside a child PID namespace, the open kernel module's NVML has listed this namespace's PIDs and the
+    proprietary module's has listed host PIDs: 15 hosts, drivers 535-620, x86, GB10, GB200 and GB300, with
+    595.91 going both ways depending on the module."""
+    try:
+        with open("/proc/driver/nvidia/version") as f:
+            head = f.readline()
+    except OSError:
+        return None
+    if "Open Kernel Module" in head:
+        return "open"
+    return "proprietary" if "Kernel Module" in head else None
+
+
+def _nvml_pids_are_local(nv_pids: set[int], compute_pids: set[int], holders: set[int], me: int) -> bool:
+    """In a child PID namespace, whether this sample's NVML PIDs are already this namespace's PIDs.
+
+    Only consulted when the kernel module is not known to be proprietary (see nvidia_module_flavor). Every
+    NVML PID must be a local process holding an NVIDIA device (not this monitor, which holds the device
+    without a context), and every compute PID must also have libcuda mapped. One PID that fails sends the
+    whole sample down the host-PID path, so a mixed or racing sample never yields a measured local owner.
+    Residual risk, when the flavor is unknown: a host-PID driver whose every PID happens to equal a local
+    CUDA holder's PID is read as local, putting measured bytes on the wrong local process."""
+    return (all(p in holders and p != me for p in nv_pids)
+            and all(has_cuda(p) for p in compute_pids))
+
+
 class PidMatcher:
-    """Containers: NVML reports *host* PIDs, which mean nothing in the container's /proc. Both PID
+    """Containers whose driver reports *host* PIDs, which mean nothing in the container's /proc. Both PID
     namespaces number processes in creation order, so the container's local candidates are matched to
     NVML's unresolved PIDs by order. A new NVML PID and a new local candidate appearing together keeps
     a stable pair while both live, but does not prove ownership: a device handle, mapped libcuda, and
@@ -449,17 +480,25 @@ class LinuxCounters:
     def _resolve_namespaces(self, procs: dict[int, dict[int, ProcGpu]]) -> None:
         """Keep measured host counters apart from guessed local owners. In the host PID namespace
         (bare metal, --pid=host) NVML PIDs already are local, including other users' processes. In a
-        child namespace every NVML PID is a host PID, even one that happens to equal a local PID;
+        child namespace they are local only when the whole sample proves it (_nvml_pids_are_local);
+        otherwise every NVML PID is a host PID, even one that happens to equal a local PID, and
         PidMatcher supplies only local display hints, not measured counters."""
         self.host_procs = {}
         nv_pids = {pid for per in procs.values() for pid in per}
+        child = in_child_pid_namespace()
         # A coincidentally existing /proc PID cannot prove ownership if namespace detection failed.
-        unresolved = sorted(nv_pids) if in_child_pid_namespace() is not False else []
+        unresolved = sorted(nv_pids) if child is not False else []
         if not unresolved:
             self._matcher.update([], [])
             return
         holders = nvidia_holders()
         me = os.getpid()
+        # The proprietary module lists host PIDs (measured, see nvidia_module_flavor), so a local PID that
+        # happens to match is a coincidence there; otherwise the sample's own evidence decides.
+        if child and nvidia_module_flavor() != "proprietary" and \
+                _nvml_pids_are_local(nv_pids, self._compute_pids, holders, me):
+            self._matcher.update([], [])
+            return
         local = sorted(p for p in holders - (nv_pids - set(unresolved)) if p != me and has_cuda(p))
         compute = [pid for pid in unresolved if pid in self._compute_pids]  # CUDA, so local libcuda users
         matched, _ = self._matcher.update(compute, local)
