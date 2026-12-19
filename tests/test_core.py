@@ -1520,7 +1520,7 @@ class PathArgumentTests(unittest.TestCase):
 
     def test_known_model_operands_and_secrets_are_not_fallback_candidates(self):
         for flag in ("-m", "--model", "--mmproj", "-md", "--model-draft", "--lora",
-                     "--api-key", "--api-key-file"):
+                     "--api-key", "--api-key-file", "--api_key", "--api_key_file"):
             for args in ([flag, self.path], [f"{flag}={self.path}"]):
                 with self.subTest(args=args), patch("gputaskman.procinfo.os.stat") as probe:
                     self.assertEqual(_models_from_path_args(self.detail(*args)), [])
@@ -2661,6 +2661,10 @@ class IdentityTests(unittest.TestCase):
             self.assertEqual(api_key(["llama-server", "--api-key-file", path, "--api-key", "abc"]), "abc")
         self.assertEqual(redact_cmdline(["llama-server", "--api-key", "abc", "--api-key-file=/k", "--port", "8080"]),
                          ["llama-server", "--api-key", "***", "--api-key-file=***", "--port", "8080"])
+        self.assertEqual(redact_cmdline(["vllm", "serve", "m", "--api_key", "abc", "--api_key=def",
+                                         "--api_key_file", "/k1", "--api_key_file=/k2"]),
+                         ["vllm", "serve", "m", "--api_key", "***", "--api_key=***",
+                          "--api_key_file", "***", "--api_key_file=***"])
         self.assertNotIn("api_key", str(parse_flags(["--api-key", "abc"])))
 
     def test_llama_server_with_api_key(self):

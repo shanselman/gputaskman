@@ -47,6 +47,11 @@ _RUNTIME_RX = [(tag, re.compile("|".join(fnmatch.translate(p) for p in pats))) f
 MODEL_EXTS = {".gguf", ".ggml", ".safetensors", ".onnx", ".pt", ".pth", ".bin", ".engine", ".plan", ".tflite", ".ckpt"}
 AMBIGUOUS_EXTS = {".bin", ".pt", ".pth", ".ckpt"}  # also used for caches/tiles, so require size or a model store
 SECRET_FLAGS = ("--api-key", "--api-key-file")
+
+
+def is_secret_flag(flag: str) -> bool:
+    """True for secret-bearing CLI flags, including vLLM's underscore spelling."""
+    return flag in SECRET_FLAGS or (flag.startswith("--") and flag.replace("_", "-") in SECRET_FLAGS)
 PATH_ARG_TOKENS = 256
 PATH_ARG_CANDIDATES = 16
 _NOT_MODELS = {".dll", ".exe", ".sys", ".mui", ".ttf", ".ttc", ".otf", ".dat", ".db", ".nls", ".pak", ".mun"}
@@ -554,7 +559,7 @@ def _models_from_path_args(d: ProcDetail, held: tuple[str, ...] = ()) -> list[Ma
             hide_secret = False
             continue
         key, sep, value = arg.partition("=")
-        if key in SECRET_FLAGS:
+        if is_secret_flag(key):
             hide_secret, skip_next = not sep, False
             continue
         if skip_next:

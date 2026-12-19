@@ -25,8 +25,8 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from .gguf import GgufInfo, is_gguf, merge_split, read_gguf, split_key
-from .procinfo import (SECRET_FLAGS, VLLM_PIPELINE_NOTE, MappedModel, ProcDetail, VllmRole, file_key,
-                       make_model, target_path)
+from .procinfo import (VLLM_PIPELINE_NOTE, MappedModel, ProcDetail, VllmRole, file_key,
+                       is_secret_flag, make_model, target_path)
 
 MiB = 1 << 20
 KV_TYPE_BYTES = {"f32": 4, "f16": 2, "bf16": 2, "q8_0": 34 / 32, "q4_0": 18 / 32, "q4_1": 20 / 32,
@@ -241,10 +241,10 @@ def redact_cmdline(cmd: list[str]) -> list[str]:
         if hide:
             out.append("***")
             hide = False
-        elif arg in SECRET_FLAGS:
+        elif is_secret_flag(arg):
             out.append(arg)
             hide = True
-        elif "=" in arg and arg.split("=", 1)[0] in SECRET_FLAGS:
+        elif "=" in arg and is_secret_flag(arg.split("=", 1)[0]):
             out.append(arg.split("=", 1)[0] + "=***")
         else:
             out.append(arg)
@@ -830,7 +830,7 @@ def parse_llama_offload(cmd: list[str], *, total_layers: int | None = None) -> O
         if arg.startswith("--") and "=" in arg:
             key, val = arg.split("=", 1)
             inline = True
-        if key in SECRET_FLAGS:
+        if is_secret_flag(key):
             i += 1 if inline else 2
             continue
         if key in ("-cmoe", "--cpu-moe"):
@@ -959,7 +959,7 @@ def parse_vllm_offload(cmd: list[str], *, source: str = "process") -> OffloadSet
         flag, sep, val = arg.partition("=")
         inline = bool(sep)
         norm = flag.replace("_", "-") if flag.startswith("--") else flag
-        if flag in SECRET_FLAGS or norm in SECRET_FLAGS:
+        if is_secret_flag(flag):
             i += 1 if inline else 2
             continue
         if norm == "--config":
