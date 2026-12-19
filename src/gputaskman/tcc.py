@@ -267,8 +267,8 @@ class TccCounters:
             g = procs.setdefault(p.pid, ProcGpu(available={"dedicated"}))
             used = _value(getattr(p, "usedGpuMemory", None))
             if used is None:
-                g.attributed, g.available = False, set()
-            else:
+                g.attributed, g.available, g.dedicated = False, set(), 0.0
+            elif g.attributed:
                 g.dedicated = max(g.dedicated, float(used))
         luid = self.adapter.luid
         return {luid: procs}, {luid: AdapterGpu(dedicated=float(memory.used))}

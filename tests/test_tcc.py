@@ -473,6 +473,16 @@ class CounterTests(TccTestCase):
                 counters, _ = self.counters()
                 (g,) = counters.sample()[0][counters.adapter.luid].values()
                 self.assertFalse(g.attributed)
+
+    def test_mixed_available_and_hidden_entries_for_same_pid_clear_dedicated(self):
+        for order in ([(100, GiB), (100, NOT_AVAILABLE)], [(100, NOT_AVAILABLE), (100, GiB)]):
+            with self.subTest(order=order):
+                self.api.devices = [device(0x0A, used=2 * GiB, processes=order)]
+                counters, _ = self.counters()
+                g = counters.sample()[0][counters.adapter.luid][100]
+                self.assertFalse(g.attributed)
+                self.assertEqual(g.available, set())
+                self.assertEqual(g.dedicated, 0.0)
                 self.assertEqual(g.available, set())
                 self.assertIsNone(g.shown_vram)
 
