@@ -113,15 +113,17 @@ def _int(path: str, base: int = 10) -> int | None:
 
 
 def parse_size(value: str | None) -> int | None:
-    """'2060 KiB' -> bytes; a bare number is bytes; anything unparseable is None (unknown, not 0)."""
+    """'2060 KiB' -> bytes; a bare non-negative integer is bytes; anything unparseable is None (unknown, not 0)."""
     parts = (value or "").strip().split()
-    if not parts:
+    if not parts or len(parts) > 2:
         return None
     try:
         number = int(parts[0])
     except ValueError:
         return None
-    unit = parts[1].lower() if len(parts) > 1 else ""
+    if number < 0:
+        return None
+    unit = parts[1].lower() if len(parts) == 2 else ""
     multiplier = _SIZE_UNITS.get(unit)
     return number * multiplier if multiplier is not None else None
 
@@ -138,6 +140,8 @@ def parse_fdinfo(text: str) -> dict | None:
     try:
         client_id = int(fields["drm-client-id"]) if "drm-client-id" in fields else None
     except ValueError:
+        client_id = None
+    if client_id is not None and client_id < 0:
         client_id = None
     if fields["drm-driver"] == "radeon":
         return {
@@ -173,8 +177,14 @@ def parse_fdinfo(text: str) -> dict | None:
     for key, value in fields.items():
         if not key.startswith("drm-engine-") or key.startswith("drm-engine-capacity-"):
             continue
+        parts = value.split()
         try:
-            engines[key[len("drm-engine-"):]] = int(value.split()[0])
+            if not parts or len(parts) > 2 or (len(parts) == 2 and parts[1].lower() != "ns"):
+                raise ValueError("unsupported engine unit")
+            ns = int(parts[0])
+            if ns < 0:
+                raise ValueError("negative engine counter")
+            engines[key[len("drm-engine-"):]] = ns
         except (ValueError, IndexError):
             engines = None  # a torn or malformed counter: this client's load is unknown, not 0
             break
@@ -524,8 +534,13 @@ def _mapped_bytes(proc: str, pid: int, nodes: tuple[str, ...]) -> int | None:
             for line in f:
                 parts = line.split(maxsplit=5)
                 if len(parts) == 6 and parts[5].rstrip("\n") in paths:
-                    start, _, end = parts[0].partition("-")
-                    total += int(end, 16) - int(start, 16)
+                    start_text, sep, end_text = parts[0].partition("-")
+                    if not sep:
+                        return None
+                    start, end = int(start_text, 16), int(end_text, 16)
+                    if start < 0 or end < start:
+                        return None
+                    total += end - start
     except (OSError, ValueError):
         return None
     return total
