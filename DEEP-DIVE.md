@@ -1214,6 +1214,8 @@ On Linux, WSL, and macOS use `head -n 1 session.jsonl > first.json` and `tail -n
 
 ```powershell
 uv run --locked gputaskman summary session.jsonl          # add --json for machine-readable output
+uv run --locked gputaskman summary session.jsonl --run 2  # summarize only run 2 from an appended file
+uv run --locked gputaskman summary session.jsonl --top 20 # show up to 20 processes per run (0 omits the table)
 ```
 
 It prints the GPU, the number of samples and the time span, then the average and peak of VRAM used,

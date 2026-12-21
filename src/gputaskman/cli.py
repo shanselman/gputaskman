@@ -75,14 +75,19 @@ def compare_main(argv: list[str]) -> None:
 def summary_main(argv: list[str]) -> None:
     import json
 
+    from .summary import TOP, load, summarize, to_text
+
     ap = argparse.ArgumentParser(prog="gputaskman summary",
                                  description="Summarize a gputaskman record file: average and peak readings per run, "
                                              "and the top processes by the larger of peak VRAM and compressed graphics.")
     ap.add_argument("file", help="JSON Lines file written by gputaskman record")
+    ap.add_argument("--run", type=int, help="1-based run to summarize when the file has several runs")
+    ap.add_argument("--top", type=int, default=TOP,
+                    help=f"maximum processes to list per run in text output (default {TOP}; 0 omits the process table)")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
     args = ap.parse_args(argv)
-
-    from .summary import load, summarize, to_text
+    if args.top < 0:
+        ap.error("--top must be an integer zero or greater")
 
     try:
         samples, skipped = load(args.file)
@@ -90,8 +95,11 @@ def summary_main(argv: list[str]) -> None:
         ap.error(str(error))
     if not samples:
         ap.error(f"{args.file} has no gputaskman record snapshots")
-    result = summarize(samples, skipped)
-    print(json.dumps(result, indent=2) if args.json else to_text(result))
+    try:
+        result = summarize(samples, skipped, run=args.run, path=args.file)
+    except ValueError as error:
+        ap.error(str(error))
+    print(json.dumps(result, indent=2) if args.json else to_text(result, top=args.top))
 
 
 def _check_platform() -> None:
