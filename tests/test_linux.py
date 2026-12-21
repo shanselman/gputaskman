@@ -933,5 +933,79 @@ class UnattributedReportTests(unittest.TestCase):
         self.assertTrue(any("unknown" in n for n in unknown.notes))
 
 
+class NvmlCounterValidationTests(unittest.TestCase):
+    def _sample(self, fake):
+        with patch.object(linux, "N", fake), patch.object(linux, "is_wsl", return_value=False), \
+                patch.object(linux, "in_child_pid_namespace", return_value=False):
+            c = linux.LinuxCounters()
+            return c.sample(), c
+
+    def test_value_rejects_negative_boolean_and_non_finite_readings(self):
+        self.assertEqual(linux._value(0), 0)
+        self.assertEqual(linux._value(2 * GiB), 2 * GiB)
+        for bad in (None, -1, True, False, float("nan"), float("inf"), float("-inf"),
+                    NOT_AVAILABLE, 1 << 63, 10**400, "1024"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(linux._value(bad))
+
+    def test_invalid_device_memory_used_stays_unknown(self):
+        for bad_used in (NOT_AVAILABLE, -1, None, float("nan"), True):
+            with self.subTest(bad_used=bad_used):
+                fake = FakeNvml(used=bad_used)
+                (_procs, adapters), _c = self._sample(fake)
+                key = linux.pci_key("00000000:01:00.0")
+                self.assertIsNone(adapters[key].dedicated)
+
+    def test_invalid_per_process_utilization_marks_engine_unavailable_not_bogus(self):
+        key = linux.pci_key("00000000:01:00.0")
+        not_avail_u32 = 0xFFFFFFFF
+        for bad_sample in (
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=not_avail_u32, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=20, encUtil=not_avail_u32, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=20, encUtil=0, decUtil=101),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=-5, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=None, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=True, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=float("nan"), encUtil=0, decUtil=0),
+        ):
+            with self.subTest(bad_sample=bad_sample):
+                fake = FakeNvml(
+                    compute=[
+                        SimpleNamespace(pid=100, usedGpuMemory=GiB),
+                        SimpleNamespace(pid=200, usedGpuMemory=2 * GiB),
+                    ],
+                    samples=[
+                        bad_sample,
+                        SimpleNamespace(pid=200, timeStamp=10, smUtil=42, encUtil=5, decUtil=3),
+                    ],
+                )
+                (procs, _adapters), _c = self._sample(fake)
+                bad = procs[key][100]
+                self.assertNotIn("engine", bad.available)
+                self.assertEqual(bad.engines, {})
+                self.assertIn("0-100%", bad.engine_reason)
+                # Another healthy process in the same sample keeps its measured engines.
+                good = procs[key][200]
+                self.assertIn("engine", good.available)
+                self.assertEqual(good.engines["compute"], 42.0)
+                self.assertEqual(good.engines["encode"], 5.0)
+                self.assertEqual(good.engines["decode"], 3.0)
+
+    def test_malformed_utilization_timestamps_and_pids_are_skipped(self):
+        key = linux.pci_key("00000000:01:00.0")
+        fake = FakeNvml(
+            compute=[SimpleNamespace(pid=100, usedGpuMemory=GiB)],
+            samples=[
+                SimpleNamespace(pid=100, timeStamp=None, smUtil=99, encUtil=0, decUtil=0),
+                SimpleNamespace(pid=100, timeStamp=-1, smUtil=99, encUtil=0, decUtil=0),
+                SimpleNamespace(pid=True, timeStamp=50, smUtil=99, encUtil=0, decUtil=0),
+                SimpleNamespace(pid=100, timeStamp=25, smUtil=35, encUtil=0, decUtil=0),
+            ],
+        )
+        (procs, _adapters), counters = self._sample(fake)
+        self.assertEqual(procs[key][100].engines["compute"], 35.0)
+        self.assertEqual(counters._last_ts[key], 25)
+
+
 if __name__ == "__main__":
     unittest.main()
