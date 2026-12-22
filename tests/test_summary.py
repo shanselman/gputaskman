@@ -372,6 +372,131 @@ class SummaryTests(unittest.TestCase):
         self.assertIsNone(maxed["runs"][0]["processes"][0]["peak_vram_bytes"])
         json.dumps(maxed, allow_nan=False)
 
+    def test_summarize_can_select_a_single_run_without_changing_default_schema(self):
+        samples = [
+            snap(0, [proc("first", GiB, 10)], used=GiB, gpu="RTX 4080"),
+            snap(1, [proc("first", 2 * GiB, 20)], used=2 * GiB, gpu="RTX 4080"),
+            snap(500, [proc("second", 4 * GiB, 50)], used=4 * GiB, gpu="RTX 4090"),
+            snap(501, [proc("second", 3 * GiB, 40)], used=3 * GiB, gpu="RTX 4090"),
+            snap(502, [proc("second", 3 * GiB, 30)], used=3 * GiB, gpu="RTX 4090"),
+        ]
+        default = summarize(samples, skipped=1)
+        self.assertEqual(set(default), {"samples", "skipped_lines", "runs"})
+        self.assertEqual(len(default["runs"]), 2)
+
+        selected = summarize(samples, skipped=1, run=2, path="sessions.jsonl")
+        self.assertEqual(selected["samples"], 3)
+        self.assertEqual(selected["total_samples"], 5)
+        self.assertEqual(selected["run"], 2)
+        self.assertEqual(selected["run_count"], 2)
+        self.assertEqual(selected["skipped_lines"], 1)
+        self.assertEqual(len(selected["runs"]), 1)
+        run = selected["runs"][0]
+        self.assertEqual(run["run"], 2)
+        self.assertEqual(run["gpu"], "RTX 4090")
+        self.assertEqual(run["metrics"]["vram_used"]["peak"], 4 * GiB)
+        self.assertEqual(run["metrics"]["vram_used"]["peak_at"], 500)
+        self.assertEqual([p["name"] for p in run["processes"]], ["second"])
+        json.dumps(selected, allow_nan=False)
+
+        text = to_text(selected)
+        self.assertIn("gputaskman summary: run 2 of 2 (3 of 5 sample(s))", text)
+        self.assertIn("Run 2: RTX 4090 (wddm)", text)
+        self.assertNotIn("Run 1:", text)
+        self.assertNotIn("A new run starts when", text)
+
+    def test_summarize_rejects_invalid_run_numbers_with_run_menu(self):
+        samples = [
+            snap(0, used=GiB, gpu="GPU A"),
+            snap(1, used=2 * GiB, gpu="GPU A"),
+            snap(500, used=3 * GiB, gpu="GPU B"),
+        ]
+        for bad in (0, -1, 3, True, False, "1"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    summarize(samples, run=bad, path="multi.jsonl")
+                message = str(ctx.exception)
+                self.assertIn("--run must be from 1 to 2 for multi.jsonl", message)
+                self.assertIn("multi.jsonl has 2 runs; pass --run N", message)
+                self.assertIn("1: GPU A (wddm), 2 sample(s)", message)
+                self.assertIn("2: GPU B (wddm), 1 sample(s)", message)
+
+        with self.assertRaises(ValueError) as empty_ctx:
+            summarize([], run=1, path="empty.jsonl")
+        self.assertIn("empty.jsonl has no runs to select", str(empty_ctx.exception))
+
+    def test_to_text_top_zero_omits_process_table_and_rejects_invalid_top(self):
+        samples = [snap(0, [proc("alpha", 3 * GiB, 20), proc("beta", 2 * GiB, 10), proc("gamma", GiB, 5)], used=6 * GiB)]
+        result = summarize(samples)
+
+        zero_text = to_text(result, top=0)
+        self.assertNotIn("TOP PROCESSES", zero_text)
+        self.assertNotIn("alpha", zero_text)
+        self.assertIn("3 process(es) omitted (--top 0); --json lists all.", zero_text)
+
+        all_text = to_text(result, top=10)
+        self.assertIn("alpha", all_text)
+        self.assertIn("gamma", all_text)
+        self.assertNotIn("more process(es)", all_text)
+
+        for bad in (-1, True, False, "2"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                to_text(result, top=bad)
+
+    def test_cli_summary_supports_run_and_top_flags(self):
+        samples = [
+            snap(0, [proc("p1", 3 * GiB, 10), proc("p2", 2 * GiB, 5), proc("p3", GiB, 1)], used=6 * GiB, gpu="GPU 1"),
+            snap(1, [proc("p1", 3 * GiB, 10)], used=6 * GiB, gpu="GPU 1"),
+            snap(500, [proc("q1", 4 * GiB, 30), proc("q2", 2 * GiB, 20)], used=6 * GiB, gpu="GPU 2"),
+            snap(501, [proc("q1", 4 * GiB, 30), proc("q2", 2 * GiB, 20)], used=6 * GiB, gpu="GPU 2"),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(s) + "\n" for s in samples)
+
+            out = io.StringIO()
+            with patch("sys.argv", ["gputaskman", "summary", path, "--run", "2", "--top", "1"]), \
+                    contextlib.redirect_stdout(out):
+                main()
+            text = out.getvalue()
+            self.assertIn("run 2 of 2 (2 of 4 sample(s))", text)
+            self.assertIn("Run 2: GPU 2 (wddm)", text)
+            self.assertIn("q1", text)
+            self.assertNotIn("q2", text)
+            self.assertIn("1 more process(es); --json lists all.", text)
+
+            out = io.StringIO()
+            with patch("sys.argv", ["gputaskman", "summary", path, "--run", "2", "--top", "0", "--json"]), \
+                    contextlib.redirect_stdout(out):
+                main()
+            payload = json.loads(out.getvalue())
+            self.assertEqual((payload["run"], payload["run_count"], payload["samples"], payload["total_samples"]),
+                             (2, 2, 2, 4))
+            self.assertEqual([p["name"] for p in payload["runs"][0]["processes"]], ["q1", "q2"])
+
+            out = io.StringIO()
+            with patch("sys.argv", ["gputaskman", "summary", path, "--run", "1", "--top", "0"]), \
+                    contextlib.redirect_stdout(out):
+                main()
+            self.assertIn("3 process(es) omitted (--top 0); --json lists all.", out.getvalue())
+
+            err = io.StringIO()
+            with patch("sys.argv", ["gputaskman", "summary", path, "--run", "9"]), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_ctx:
+                main()
+            self.assertNotEqual(exit_ctx.exception.code, 0)
+            self.assertIn("--run must be from 1 to 2", err.getvalue())
+            self.assertIn("1: GPU 1 (wddm)", err.getvalue())
+            self.assertIn("2: GPU 2 (wddm)", err.getvalue())
+
+            err = io.StringIO()
+            with patch("sys.argv", ["gputaskman", "summary", path, "--top", "-1"]), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_ctx:
+                main()
+            self.assertNotEqual(exit_ctx.exception.code, 0)
+            self.assertIn("--top must be an integer zero or greater", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

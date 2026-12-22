@@ -1215,9 +1215,17 @@ On Linux, WSL, and macOS use `head -n 1 session.jsonl > first.json` and `tail -n
 
 ```powershell
 uv run --locked gputaskman summary session.jsonl          # add --json for machine-readable output
+uv run --locked gputaskman summary session.jsonl --run 2  # summarize only run 2 from an appended file
+uv run --locked gputaskman summary session.jsonl --top 20 # show up to 20 processes per run (0 omits the table)
 uv run --locked gputaskman summary session.jsonl --vram-growth
 uv run --locked gtm summary session.jsonl --vram-growth --json
+uv run --locked gtm summary session.jsonl --run 2 --vram-growth --top 5
 ```
+
+`--run N` selects one run, numbered from 1. An out-of-range number lists the available runs.
+`--top N` limits each run's process list and growth findings separately in text (default 10).
+`--top 0` hides both lists but keeps the metrics and growth status or count. JSON always includes
+all processes and findings for the selected runs. Skipped lines are counted across the whole file.
 
 It prints the GPU, the number of samples and the time span, then the average and peak of VRAM used,
 shared memory, GPU load, temperature and power (from the `device` section), plus system RAM and CPU

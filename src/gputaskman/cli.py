@@ -75,27 +75,33 @@ def compare_main(argv: list[str]) -> None:
 def summary_main(argv: list[str]) -> None:
     import json
 
+    from .summary import TOP, load, summarize, to_text
+
     ap = argparse.ArgumentParser(prog="gputaskman summary",
                                  description="Summarize a gputaskman record file: average and peak readings per run, "
                                              "and the top processes by the larger of peak VRAM and compressed graphics.")
     ap.add_argument("file", help="JSON Lines file written by gputaskman record")
+    ap.add_argument("--run", type=int, help="1-based run to summarize when the file has several runs")
+    ap.add_argument("--top", type=int, default=TOP,
+                    help=f"limit each text list of processes or growth findings per run (default {TOP}; 0 hides rows)")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
     ap.add_argument("--vram-growth", action="store_true",
                     help="also report processes whose measured VRAM kept rising")
     args = ap.parse_args(argv)
+    if args.top < 0:
+        ap.error("--top must be an integer zero or greater")
 
-    from .summary import load, summarize, to_text
-
-    breaks: list[int] = []
     try:
-        samples, skipped = load(args.file, breaks=breaks if args.vram_growth else None)
+        samples, skipped = load(args.file)
     except (OSError, UnicodeError) as error:
         ap.error(str(error))
     if not samples:
         ap.error(f"{args.file} has no gputaskman record snapshots")
-    result = summarize(samples, skipped, vram_growth=args.vram_growth,
-                       continuity_breaks=set(breaks) if args.vram_growth else None)
-    print(json.dumps(result, indent=2) if args.json else to_text(result))
+    try:
+        result = summarize(samples, skipped, vram_growth=args.vram_growth, run=args.run, path=args.file)
+    except ValueError as error:
+        ap.error(str(error))
+    print(json.dumps(result, indent=2) if args.json else to_text(result, top=args.top))
 
 
 def _check_platform() -> None:

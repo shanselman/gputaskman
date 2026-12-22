@@ -286,21 +286,49 @@ def summarize_run(run: list[dict], vram_growth: bool = False, break_after: set[i
     return out
 
 
+def run_menu(runs: list[list[dict]], *, path: str | None = None, flag: str = "--run") -> str:
+    """One-based run list for error messages when a caller asks for an invalid run number."""
+    target = f"{path} has" if path else "Recording has"
+    unit = "run" if len(runs) == 1 else "runs"
+    lines = [f"{target} {len(runs)} {unit}; pass {flag} N"]
+    for i, run in enumerate(runs, 1):
+        seconds = _number(run[-1]["taken"] - run[0]["taken"])
+        lines.append(f"  {i}: {run[0].get('gpu') or 'unknown GPU'} ({run[0].get('backend')}), "
+                     f"{len(run)} sample(s) over {_span(seconds)}, "
+                     f"{_when(run[0]['taken'])} to {_when(run[-1]['taken'])}")
+    return "\n".join(lines)
+
+
 def summarize(samples: list[dict], skipped: int = 0, vram_growth: bool = False,
-              continuity_breaks: set[int] | None = None) -> dict:
-    if not vram_growth:
-        return {"samples": len(samples), "skipped_lines": skipped,
-                "runs": [summarize_run(r) for r in split_runs(samples)]}
-    if continuity_breaks is None:
-        continuity_breaks = set(getattr(samples, "breaks", ()) or ())
-    breaks = continuity_breaks
-    positions = {id(sample): index for index, sample in enumerate(samples)}
-    runs = []
-    for run in split_runs(samples):
-        local = {offset for offset, sample in enumerate(run)
-                 if positions.get(id(sample)) in breaks}
-        runs.append(summarize_run(run, True, local))
-    return {"samples": len(samples), "skipped_lines": skipped, "runs": runs}
+              continuity_breaks: set[int] | None = None, *, run: int | None = None,
+              path: str | None = None) -> dict:
+    runs = split_runs(samples)
+    if run is not None:
+        if not runs:
+            raise ValueError(f"{path or 'Recording'} has no runs to select")
+        if isinstance(run, bool) or not isinstance(run, int) or not 1 <= run <= len(runs):
+            loc = f" for {path}" if path else ""
+            raise ValueError(f"--run must be from 1 to {len(runs)}{loc}\n{run_menu(runs, path=path)}")
+
+    if vram_growth and continuity_breaks is None:
+        continuity_breaks = set(getattr(samples, "breaks", ()))
+    summaries = []
+    end = 0
+    for number, frames in enumerate(runs, 1):
+        start = end
+        end += len(frames)
+        if run is not None and number != run:
+            continue
+        # Skipped-line positions count valid samples in the whole file, even for a selected run.
+        local = None
+        if continuity_breaks:
+            local = {i - start for i in range(start, end) if i in continuity_breaks}
+        result = summarize_run(frames, vram_growth, local)
+        if run is not None:
+            return {"samples": len(frames), "total_samples": len(samples), "run": run,
+                    "run_count": len(runs), "skipped_lines": skipped, "runs": [{"run": run, **result}]}
+        summaries.append(result)
+    return {"samples": len(samples), "skipped_lines": skipped, "runs": summaries}
 
 
 # ---------------------------------------------------------------- text
@@ -350,7 +378,9 @@ def _growth_text(run: dict, top: int) -> list[str]:
     growth = run["vram_growth"]
     lines = ["", "VRAM growth (measured vram_bytes only; rate is derived)"]
     findings = growth["findings"]
-    if findings:
+    if findings and top == 0:
+        lines.append(f"{len(findings)} finding(s) omitted (--top 0); --json lists all.")
+    elif findings:
         shown = findings[:top]
         for finding in shown:
             rate = finding.get("bytes_per_hour")
@@ -373,7 +403,14 @@ def _growth_text(run: dict, top: int) -> list[str]:
 
 
 def to_text(d: dict, top: int = TOP) -> str:
-    out = [f"gputaskman summary: {d['samples']} sample(s) in {len(d['runs'])} run(s)"]
+    if isinstance(top, bool) or not isinstance(top, int) or top < 0:
+        raise ValueError("--top must be an integer zero or greater")
+    if d.get("run") is not None and d.get("run_count") is not None:
+        total_samples = d.get("total_samples", d["samples"])
+        out = [(f"gputaskman summary: run {d['run']} of {d['run_count']} "
+                f"({d['samples']} of {total_samples} sample(s))")]
+    else:
+        out = [f"gputaskman summary: {d['samples']} sample(s) in {len(d['runs'])} run(s)"]
     if d["skipped_lines"]:
         out.append(f"{d['skipped_lines']} line(s) that do not parse as a snapshot were skipped.")
     if len(d["runs"]) > 1:
@@ -382,8 +419,9 @@ def to_text(d: dict, top: int = TOP) -> str:
                    f"interval (at least {RUN_GAP_MIN:g} s) apart.")
     out.append("Values are shown as recorded; unknown readings are skipped, not counted as 0.")
     for i, r in enumerate(d["runs"], 1):
+        run_no = r.get("run", i)
         total = f", {gb(r['vram_total'])} total" if r["vram_total"] else ""
-        out += ["", f"Run {i}: {r['gpu'] or 'unknown GPU'} ({r['backend']}){total}",
+        out += ["", f"Run {run_no}: {r['gpu'] or 'unknown GPU'} ({r['backend']}){total}",
                 f"{r['samples']} sample(s) over {_span(r['seconds'])}, {_when(r['start'])} to {_when(r['end'])}"]
         if r["metrics"]:
             out += ["", f"{'METRIC':<24}{'AVERAGE':>11}{'PEAK':>11}{'READINGS':>11}"]
@@ -417,6 +455,8 @@ def to_text(d: dict, top: int = TOP) -> str:
             if compressed:
                 out.append("Compressed counts recorded graphics_swapped_bytes only (footprint swapped) "
                            "and is not added to peak VRAM.")
+        elif top == 0 and r["processes"]:
+            out.append(f"{len(r['processes'])} process(es) omitted (--top 0); --json lists all.")
         if "vram_growth" in r:
             out += _growth_text(r, top)
     return "\n".join(out)

@@ -424,6 +424,46 @@ class GrowthTests(unittest.TestCase):
             self.assertEqual(growth["findings"], [])
             self.assertEqual(growth["eligible_segments"], 0)
 
+    def test_selected_run_keeps_skipped_line_breaks_at_file_offsets(self):
+        samples = series(FLAT) + series(RISE)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.jsonl")
+            lines = [json.dumps(sample) for sample in samples]
+            lines.insert(len(FLAT) + 4, "{broken")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+            code, out, err = cli(["summary", path, "--run", "2", "--vram-growth", "--json"])
+            self.assertEqual((code, err), (0, ""))
+            result = json.loads(out)
+            self.assertEqual((result["run"], result["skipped_lines"]), (2, 1))
+            growth = result["runs"][0]["vram_growth"]
+            self.assertEqual(growth["status"], "insufficient_continuous_measurements")
+            self.assertEqual(growth["findings"], [])
+
+    def test_top_limits_growth_text_but_not_selected_run_json(self):
+        second = series(RISE, pid=11, name="alpha")
+        for sample, value in zip(second, RISE):
+            sample["processes"].append(proc(pid=12, name="beta", vram=mib(value)))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sessions.jsonl")
+            write_jsonl(path, series(FLAT) + second)
+            args = ["summary", path, "--run", "2", "--vram-growth", "--top"]
+            code, text, err = cli([*args, "1"])
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("PID 11", text)
+            self.assertNotIn("PID 12", text)
+            self.assertIn("1 more finding(s)", text)
+            code, text, err = cli([*args, "0"])
+            self.assertEqual((code, err), (0, ""))
+            self.assertNotIn("PID 11", text)
+            self.assertIn("2 finding(s) omitted", text)
+            code, out, err = cli([*args, "0", "--json"])
+            self.assertEqual((code, err), (0, ""))
+            run, = json.loads(out)["runs"]
+            self.assertEqual(run["run"], 2)
+            self.assertEqual(len(run["processes"]), 2)
+            self.assertEqual([f["pid"] for f in run["vram_growth"]["findings"]], [11, 12])
+
     def test_summarize_after_load_without_breaks_still_splits_on_a_skipped_line(self):
         samples = series(RISE)
         with tempfile.TemporaryDirectory() as d:

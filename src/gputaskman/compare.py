@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from .diff import adapter_identity, compare_adapter_identities
 from .llm import gb
-from .summary import _VRAM_USED, _mean, _number, _processes, _span, _when, load, split_runs
+from .summary import _VRAM_USED, _mean, _number, _processes, _span, load, run_menu, split_runs
 
 GiB = 1 << 30
 
@@ -64,22 +64,12 @@ def _choose(path: str, number: int | None, flag: str, role: str):
     runs = split_runs(samples)
     if number is None:
         if len(runs) != 1:
-            raise ValueError(_menu(path, flag, runs))
+            raise ValueError(run_menu(runs, path=path, flag=flag))
         number = 1
     elif isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= len(runs):
-        raise ValueError(f"{flag} must be from 1 to {len(runs)} for {path}\n{_menu(path, flag, runs)}")
+        raise ValueError(f"{flag} must be from 1 to {len(runs)} for {path}\n{run_menu(runs, path=path, flag=flag)}")
     warn = _skipped(role, path, skipped)
     return runs[number - 1], warn, number, len(runs), skipped
-
-
-def _menu(path: str, flag: str, runs: list[list[dict]]) -> str:
-    lines = [f"{path} has {len(runs)} runs; pass {flag} N"]
-    for i, run in enumerate(runs, 1):
-        seconds = _number(run[-1]["taken"] - run[0]["taken"])
-        lines.append(f"  {i}: {run[0].get('gpu') or 'unknown GPU'} ({run[0].get('backend')}), "
-                     f"{len(run)} sample(s) over {_span(seconds)}, "
-                     f"{_when(run[0]['taken'])} to {_when(run[-1]['taken'])}")
-    return "\n".join(lines)
 
 
 def _adapter_check(baseline: list[dict], candidate: list[dict]) -> tuple[str, str | None]:
