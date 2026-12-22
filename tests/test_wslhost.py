@@ -18,7 +18,7 @@ from gputaskman.dxgi import Adapter, VENDOR_AMD
 from gputaskman.llm import LlmView
 from gputaskman.pdh import ENGINE_UNAVAILABLE_REASON, AdapterGpu, ProcGpu
 from gputaskman.procinfo import MappedModel, ProcDetail
-from gputaskman.report import to_dict, to_text
+from gputaskman.report import dump, to_dict, to_text
 from gputaskman.wslhost import ContextTracker, HostSample, HostStream, match_adapter, parse_line
 
 GiB = 1 << 30
@@ -204,6 +204,12 @@ def at(values_gib):
     return [v * GiB for v in values_gib]
 
 
+# Rounded WSL2 measurements, newest context first, before and after a third job starts.
+# Only the sizes and ordering are from hardware, not the PIDs, times or counter envelope.
+STARTUP_GIB = (0.0, 2.12, 3.05, 0.0)
+NEW_JOB_GIB = (0.5, *STARTUP_GIB)
+
+
 class TrackerTests(unittest.TestCase):
     """Replays context sequences measured on WSL2: contexts newest first, one per /dev/dxg holder."""
 
@@ -364,12 +370,12 @@ class TrackerTests(unittest.TestCase):
     def test_already_running_processes_are_guesses_until_evidence(self):
         t = self.make()
         h = [("S", 900), ("C", 14), ("B", 13)]
-        self.check(self.step(t, [0.0, 2.12, 3.05, 0.0], h), {"C": (2.12, "?"), "B": (3.05, "?")})
+        self.check(self.step(t, STARTUP_GIB, h), {"C": (2.12, "?"), "B": (3.05, "?")})
         h.append(("D", 950))
-        self.check(self.step(t, [0.5, 0.0, 2.12, 3.05, 0.0], h), {"D": (0.5, "*"), "C": (2.12, "?"), "B": (3.05, "?")})
+        self.check(self.step(t, NEW_JOB_GIB, h), {"D": (0.5, "*"), "C": (2.12, "?"), "B": (3.05, "?")})
         # the guesses never promote themselves, however long they stay unchanged
         for _ in range(5):
-            self.check(self.step(t, [0.5, 0.0, 2.12, 3.05, 0.0], h), {"D": (0.5, "*"), "C": (2.12, "?"), "B": (3.05, "?")})
+            self.check(self.step(t, NEW_JOB_GIB, h), {"D": (0.5, "*"), "C": (2.12, "?"), "B": (3.05, "?")})
 
     def test_no_holders_teaches_foreign_without_confirming_future_owners(self):
         self.make().update(RTX, at([0.4]), [], now=self.clock)  # nothing in this distro: 0.4 is foreign
@@ -656,7 +662,43 @@ class HostRowTests(unittest.TestCase):
         child = next(row for row in busy.procs if not row.host)
         self.assertEqual((child.gpu.inferred, child.gpu.inferred_by), (3 * GiB, "consistent"))
 
+    @patch("os.getpid", return_value=1)
+    def test_wsl_replay_reports_new_match_without_promoting_guesses(self, _getpid):
+        c = self.collector(FakeStream(None))
+        c._own_start = 900
+
+        def frame(contexts, holders, now):
+            rows = [["local usage", f"pid_42_{LUID}", int(size)] for size in at(contexts)]
+            rows.append(["dedicated usage", LUID, 6 * GiB])
+            c.host.sample = parse_line(line(rows, {"42": "vmwp"}), now=now)
+            snap = self.snap(used=6 * GiB)
+            snap.procs = [ProcRow(pid, "job", "AI", ProcGpu(attributed=False),
+                                  ProcDetail(pid, "job", create_time=started)) for pid, started in holders]
+            with patch("time.time", return_value=now):
+                c._add_host_rows(snap)
+            return snap
+
+        jobs = [(14, 14), (13, 13)]
+        startup = frame(STARTUP_GIB, jobs, 1000)
+        self.assertEqual(dump(startup, as_json=False).count("GB?"), 2)
+        snap = frame(NEW_JOB_GIB, jobs + [(15, 950)], 1001)
+        text = " ".join(dump(snap, as_json=False).split())
+        self.assertIn("W:42 WSL VM (vmwp.exe) wsl-vm 5.67 GB", text)
+        self.assertIn("13 job AI 3.05 GB?", text)
+        self.assertIn("14 job AI 2.12 GB?", text)
+        self.assertIn("15 job AI 512 MB*", text)
+
+        data = json.loads(dump(snap, as_json=True))
+        vm, *guests = data["processes"]
+        self.assertEqual(vm["vram_bytes"], int(3.05 * GiB) + int(2.12 * GiB) + 512 * MiB)
+        self.assertEqual(data["attributed"], vm["vram_bytes"])
+        self.assertEqual([(p["pid"], p["vram_bytes"], p["vram_inferred_bytes"], p["vram_inferred_by"])
+                          for p in guests],
+                         [(13, None, int(3.05 * GiB), "order"), (14, None, int(2.12 * GiB), "order"),
+                          (15, None, 512 * MiB, "consistent")])
+
     def test_incomplete_vm_memory_cannot_supply_context_guesses_or_partial_totals(self):
+        # Synthetic corruption: a missing context reading invalidates even the usable-looking 3 GiB.
         vm = f"pid_42_{LUID}"
         sample = parse_line(line([
             ["dedicated usage", LUID, 3 * GiB],
@@ -672,13 +714,19 @@ class HostRowTests(unittest.TestCase):
         c = self.collector(FakeStream(sample))
         c._add_host_rows(snap)
         self.assertIn("Windows VM Local Usage is unavailable", snap.wsl_split)
-        data = to_dict(snap)
+        text = " ".join(dump(snap, as_json=False).split())
+        self.assertIn("W:42 WSL VM (vmwp.exe) wsl-vm n/a", text)
+        self.assertIn("2744 python3 AI n/a", text)
+        self.assertIn("Linux VRAM split: Windows VM Local Usage is unavailable", text)
+        data = json.loads(dump(snap, as_json=True))
         self.assertIsNone(data["attributed"])
         vm_row, linux = data["processes"]
         self.assertIsNone(vm_row["vram_bytes"])
         self.assertEqual(vm_row["shared_bytes"], 0)
         self.assertIsNone(vm_row["committed_bytes"])
+        self.assertIsNone(linux["vram_bytes"])
         self.assertIsNone(linux["vram_inferred_bytes"])
+        self.assertIsNone(linux["vram_inferred_by"])
         # The next complete list must not be mistaken for new, foreign contexts.
         c.host.sample = parse_line(line([
             ["dedicated usage", LUID, 3 * GiB],

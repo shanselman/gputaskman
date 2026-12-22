@@ -417,7 +417,7 @@ class SummaryTests(unittest.TestCase):
                     summarize(samples, run=bad, path="multi.jsonl")
                 message = str(ctx.exception)
                 self.assertIn("--run must be from 1 to 2 for multi.jsonl", message)
-                self.assertIn("multi.jsonl has 2 run(s); pass --run N", message)
+                self.assertIn("multi.jsonl has 2 runs; pass --run N", message)
                 self.assertIn("1: GPU A (wddm), 2 sample(s)", message)
                 self.assertIn("2: GPU B (wddm), 1 sample(s)", message)
 
@@ -467,7 +467,7 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("1 more process(es); --json lists all.", text)
 
             out = io.StringIO()
-            with patch("sys.argv", ["gputaskman", "summary", path, "--run", "2", "--json"]), \
+            with patch("sys.argv", ["gputaskman", "summary", path, "--run", "2", "--top", "0", "--json"]), \
                     contextlib.redirect_stdout(out):
                 main()
             payload = json.loads(out.getvalue())

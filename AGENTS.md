@@ -70,7 +70,7 @@ cli.py ──► Collector.sample()  (collector.py)
 cli.py ──► HostSampler.sample()  (host.py: system RAM/CPU, OS-reported; sampled beside the Collector, not in Snapshot)
 cli.py diff ──► diff.py: compares two saved --json snapshots (no collection)
 cli.py record ──► record.py: appends one --json snapshot per interval (Collector, or LiveCollectors on Windows, sampled as the TUI does)
-cli.py summary ──► summary.py: averages and peaks of a saved record file, per run (no collection)
+cli.py summary ──► summary.py: averages and peaks of a saved record file, per run (no collection); optional --vram-growth uses growth.py
 cli.py compare ──► compare.py: compares two recorded runs, or two runs in one file (no collection)
 cli.py replay ──► replay.py: plays a record JSONL file offline (no collection)
 ```
@@ -98,15 +98,32 @@ identify everything immediately; the TUI spreads scans across refreshes.
 | Change WSL matching | `wslhost.py` `ContextTracker` | Keep `tests/test_wslhost.py` replays passing; they are measured sequences |
 | Change TCC or MCDM support | `tcc.py`, `dxgi.py`, `collector.py`, `recovery.py` | Match by full PCI domain, bus, device and function. Append omitted adapters without changing existing indices. TCC uses only NVML. MCDM can use PDH with a unique Windows LUID. Fall back to NVML when unavailable. Keep unknown counters distinct from zero. Only confirmed C2C suppresses spill warnings on these GPUs. Shared bytes never increase the HBM budget. Keep `tests/test_tcc.py` and recovery tests passing. |
 | Change recording | `record.py`, `cli.py` `record_main` | Every line must equal the `--json` object (`report.to_json_dict`, which `dump()` also uses), so unknown stays `null` and nothing is added or summed. Append only, one compact line per sample, flushed as it is written: Ctrl+C or a kill keeps every finished sample, and an interrupted sample writes nothing. Sample the way the TUI does (budgeted scanning, `LiveCollectors` on Windows so a GPU disable/re-enable is recorded as unavailable with a reason); never add a probe, `scan_budget=None`, or `psutil.open_files()` |
-| Change record summaries | `summary.py` | Reads a saved record file only. Readings are shown as recorded (never capped); `null` is skipped, never 0, and a metric with no readings is omitted. Process VRAM peaks use measured `vram_bytes` only (same `(host, name)` summed within a sample). Recorded `graphics_swapped_bytes` has its own peak, summed the same way and never added to the VRAM peak. The list is ordered by the larger of the two peaks. The text column is omitted when a run has no such readings. The VRAM used peak also records `peak_at`, the earliest sample's `taken` at that reading; the time is not added to the bytes. Unparseable lines are skipped and counted. Runs split at a GPU/backend change, a backwards `taken`, or a gap longer than `RUN_GAP_FACTOR` times the median interval or `RUN_GAP_MIN` seconds, whichever is longer |
+| Change record summaries | `summary.py`, `growth.py` | Reads a saved record file only. Readings are shown as recorded (never capped); `null` is skipped, never 0, and a metric with no readings is omitted. Process VRAM peaks use measured `vram_bytes` only (same `(host, name)` summed within a sample). Recorded `graphics_swapped_bytes` has its own peak, summed the same way and never added to the VRAM peak. The list is ordered by the larger of the two peaks. The text column is omitted when a run has no such readings. The VRAM used peak also records `peak_at`, the earliest sample's `taken` at that reading; the time is not added to the bytes. Unparseable lines are skipped and counted. Runs split at a GPU/backend change, a backwards `taken`, or a gap longer than `RUN_GAP_FACTOR` times the median interval or `RUN_GAP_MIN` seconds, whichever is longer. Optional `--vram-growth` keeps that ordinary summary and adds per-run findings from `growth.py`; without the flag, text and JSON stay as they were. Growth uses measured `processes[].vram_bytes` only: a measured 0 stays 0, an older row with no `vram_attributed` flag still counts, and a missing, null, inferred-only, or explicitly unattributed reading breaks the segment. Track a process by host namespace, positive integer PID, and a finite positive `started_at`; a name is only a label, and there is no name or port fallback. The full range of start times in a segment must stay within `SAME_PROCESS_SECS`. Duplicate host and PID rows in one snapshot make that observation ambiguous. An unparseable line between valid frames also breaks continuity. JSON `untracked_rows` counts `missing_started_at`, `missing_measured_bytes`, and `malformed_identity`. |
 | Change recording comparison | `compare.py`, `cli.py` `compare_main` | Offline: read `record` files only, never sample the GPU. One run from each file; run numbers are 1-based, and a file with one run is selected itself. Several runs and no selector lists the runs and the flag that selects one. Device peak and sample-average use recorded `vram_used` (`null` skipped, a measured 0 kept). With `--vram-above-gib`, seconds strictly above that threshold are charged to the earlier sample of each forward interval whose two ends both have a finite `taken` and `vram_used`; a missing reading is a break and is not bridged, the last sample adds no time, and no usable interval leaves the estimate null while coverage is 0. Process groups use `summary`'s `(host, name)` peaks of measured `vram_bytes` only. A group on one side has no delta. Adapter checks are `diff`'s: a conflict refuses, a weak match warns. An increase still exits 0 |
 | Change replay | `replay.py`, `cli.py` `replay_main` | Offline: read a `record` file only, never sample the GPU. `Playback` is tested without a terminal. Use `taken` when it is strictly increasing; otherwise 1s per snapshot, labeled as not recorded time. A trailing incomplete line is skipped; any other malformed line is skipped and reported. `p` pauses on the earliest frame in the current summary run with the highest recorded `vram_used`; a run with no finite reading stays put |
 
 ## Verify
 
+**Definition of done:** Run `pwsh -NoProfile -File .\scripts\verify.ps1` and the tests for the
+changed behavior. Check what users see in text and JSON, including a case where the evidence
+is missing or ambiguous. Report the revision, exact commands, results and anything unverified.
+For hardware claims, give the machine, driver and workload or say **not validated on hardware**.
+
+The fast check replays rounded WSL2 context sizes and order through the host parser, collector
+and reports, then checks a synthetic broken counter. It needs `uv`, not WSL or a GPU. Without
+PowerShell, run `uv run --locked python -m unittest -v tests.test_wslhost` for the wider WSL suite.
+PR CI includes both cases through normal unittest discovery. See the [verify skill](.github/skills/verify/SKILL.md).
+
+Full hardware-independent suite:
+
 ```powershell
 uv sync --locked
 uv run --locked python -m unittest discover -s tests -q
+```
+
+Separate live checks (only on a suitable machine; keep raw output private):
+
+```powershell
 uv run --locked gputaskman --once
 uv run --locked gputaskman --json
 ```

@@ -83,8 +83,10 @@ def summary_main(argv: list[str]) -> None:
     ap.add_argument("file", help="JSON Lines file written by gputaskman record")
     ap.add_argument("--run", type=int, help="1-based run to summarize when the file has several runs")
     ap.add_argument("--top", type=int, default=TOP,
-                    help=f"maximum processes to list per run in text output (default {TOP}; 0 omits the process table)")
+                    help=f"limit each text list of processes or growth findings per run (default {TOP}; 0 hides rows)")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
+    ap.add_argument("--vram-growth", action="store_true",
+                    help="also report processes whose measured VRAM kept rising")
     args = ap.parse_args(argv)
     if args.top < 0:
         ap.error("--top must be an integer zero or greater")
@@ -96,7 +98,7 @@ def summary_main(argv: list[str]) -> None:
     if not samples:
         ap.error(f"{args.file} has no gputaskman record snapshots")
     try:
-        result = summarize(samples, skipped, run=args.run, path=args.file)
+        result = summarize(samples, skipped, vram_growth=args.vram_growth, run=args.run, path=args.file)
     except ValueError as error:
         ap.error(str(error))
     print(json.dumps(result, indent=2) if args.json else to_text(result, top=args.top))

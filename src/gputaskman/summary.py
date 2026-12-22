@@ -57,14 +57,19 @@ def _sys(s: dict, section: str, key: str):
     return d.get(key) if isinstance(d, dict) else None
 
 
-def load(path: str) -> tuple[list[dict], int]:
+class _Samples(list):
+    breaks: list[int]
+
+
+def load(path: str, breaks: list[int] | None = None) -> tuple[list[dict], int]:
     """The snapshots in a record file, in file order, and how many lines were skipped because they don't parse."""
     with open(path, "rb") as f:
         raw = f.read()
     # Windows PowerShell 5.1 redirects (`>`) as UTF-16; record itself and other shells write UTF-8.
     encoding = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     text = raw.decode(encoding, errors="replace")
-    samples, skipped = [], 0
+    samples, skipped, found = [], 0, []
+    pending_break = False
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -72,12 +77,23 @@ def load(path: str) -> tuple[list[dict], int]:
             s = json.loads(line)
         except ValueError:
             skipped += 1
+            if samples:
+                pending_break = True
             continue
         if isinstance(s, dict) and isinstance(s.get("processes"), list) and _number(s.get("taken")) is not None:
+            if pending_break:
+                found.append(len(samples) - 1)
+            pending_break = False
             samples.append(s)
         else:
             skipped += 1
-    return samples, skipped
+            if samples:
+                pending_break = True
+    loaded = _Samples(samples)
+    loaded.breaks = found
+    if breaks is not None:
+        breaks.extend(found)
+    return loaded, skipped
 
 
 def _adapter_conflicts(known: dict, current: dict, sample: dict) -> bool:
@@ -244,7 +260,7 @@ def _memory_note(run: list[dict]) -> str | None:
     return None
 
 
-def summarize_run(run: list[dict]) -> dict:
+def summarize_run(run: list[dict], vram_growth: bool = False, break_after: set[int] | None = None) -> dict:
     metrics = {}
     for key, label, kind, read in METRICS:
         st = _stats([read(s) for s in run])
@@ -258,18 +274,23 @@ def summarize_run(run: list[dict]) -> dict:
         metrics["power"]["source"] = k
     total = next((t for t in (_number(s.get("vram_total")) for s in run) if t), None)
     span = _number(run[-1]["taken"] - run[0]["taken"])
-    return {"gpu": run[0].get("gpu"), "backend": run[0].get("backend"),
-            "start": run[0]["taken"], "end": run[-1]["taken"],
-            "seconds": round(span, 1) if span is not None else None,
-            "samples": len(run), "vram_total": total,
-            "memory_note": _memory_note(run),
-            "metrics": metrics, "processes": _processes(run)}
+    out = {"gpu": run[0].get("gpu"), "backend": run[0].get("backend"),
+           "start": run[0]["taken"], "end": run[-1]["taken"],
+           "seconds": round(span, 1) if span is not None else None,
+           "samples": len(run), "vram_total": total,
+           "memory_note": _memory_note(run),
+           "metrics": metrics, "processes": _processes(run)}
+    if vram_growth:
+        from .growth import analyze_run
+        out["vram_growth"] = analyze_run(run, break_after)
+    return out
 
 
 def run_menu(runs: list[list[dict]], *, path: str | None = None, flag: str = "--run") -> str:
     """One-based run list for error messages when a caller asks for an invalid run number."""
     target = f"{path} has" if path else "Recording has"
-    lines = [f"{target} {len(runs)} run(s); pass {flag} N"]
+    unit = "run" if len(runs) == 1 else "runs"
+    lines = [f"{target} {len(runs)} {unit}; pass {flag} N"]
     for i, run in enumerate(runs, 1):
         seconds = _number(run[-1]["taken"] - run[0]["taken"])
         lines.append(f"  {i}: {run[0].get('gpu') or 'unknown GPU'} ({run[0].get('backend')}), "
@@ -278,26 +299,36 @@ def run_menu(runs: list[list[dict]], *, path: str | None = None, flag: str = "--
     return "\n".join(lines)
 
 
-def summarize(samples: list[dict], skipped: int = 0, *, run: int | None = None,
+def summarize(samples: list[dict], skipped: int = 0, vram_growth: bool = False,
+              continuity_breaks: set[int] | None = None, *, run: int | None = None,
               path: str | None = None) -> dict:
     runs = split_runs(samples)
-    if run is None:
-        return {"samples": len(samples), "skipped_lines": skipped,
-                "runs": [summarize_run(r) for r in runs]}
-    if not runs:
-        raise ValueError(f"{path or 'Recording'} has no runs to select")
-    if isinstance(run, bool) or not isinstance(run, int) or not 1 <= run <= len(runs):
-        loc = f" for {path}" if path else ""
-        raise ValueError(f"--run must be from 1 to {len(runs)}{loc}\n{run_menu(runs, path=path)}")
-    chosen = runs[run - 1]
-    return {
-        "samples": len(chosen),
-        "total_samples": len(samples),
-        "run": run,
-        "run_count": len(runs),
-        "skipped_lines": skipped,
-        "runs": [{"run": run, **summarize_run(chosen)}],
-    }
+    if run is not None:
+        if not runs:
+            raise ValueError(f"{path or 'Recording'} has no runs to select")
+        if isinstance(run, bool) or not isinstance(run, int) or not 1 <= run <= len(runs):
+            loc = f" for {path}" if path else ""
+            raise ValueError(f"--run must be from 1 to {len(runs)}{loc}\n{run_menu(runs, path=path)}")
+
+    if vram_growth and continuity_breaks is None:
+        continuity_breaks = set(getattr(samples, "breaks", ()))
+    summaries = []
+    end = 0
+    for number, frames in enumerate(runs, 1):
+        start = end
+        end += len(frames)
+        if run is not None and number != run:
+            continue
+        # Skipped-line positions count valid samples in the whole file, even for a selected run.
+        local = None
+        if continuity_breaks:
+            local = {i - start for i in range(start, end) if i in continuity_breaks}
+        result = summarize_run(frames, vram_growth, local)
+        if run is not None:
+            return {"samples": len(frames), "total_samples": len(samples), "run": run,
+                    "run_count": len(runs), "skipped_lines": skipped, "runs": [{"run": run, **result}]}
+        summaries.append(result)
+    return {"samples": len(samples), "skipped_lines": skipped, "runs": summaries}
 
 
 # ---------------------------------------------------------------- text
@@ -328,6 +359,47 @@ def _when(t: float) -> str:
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
     except (OSError, OverflowError, ValueError):
         return f"{t:.3f} unix"
+
+
+def _growth_name(name) -> str:
+    raw = name if isinstance(name, str) else ""
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in raw)
+    cleaned = " ".join(cleaned.split()) or "?"
+    return cleaned[:40]
+
+
+def _growth_who(finding: dict) -> str:
+    host = finding.get("host")
+    prefix = f"{'W' if host == 'windows' else 'H'}:" if host else ""
+    return f"{prefix}{_growth_name(finding.get('name'))}  PID {finding.get('pid')}"
+
+
+def _growth_text(run: dict, top: int) -> list[str]:
+    growth = run["vram_growth"]
+    lines = ["", "VRAM growth (measured vram_bytes only; rate is derived)"]
+    findings = growth["findings"]
+    if findings and top == 0:
+        lines.append(f"{len(findings)} finding(s) omitted (--top 0); --json lists all.")
+    elif findings:
+        shown = findings[:top]
+        for finding in shown:
+            rate = finding.get("bytes_per_hour")
+            rate_text = "n/a" if rate is None else f"{gb(rate)}/h derived"
+            lines.append(
+                f"{_growth_who(finding)}  {_when(finding['start'])} to {_when(finding['end'])}  "
+                f"{_fmt(finding['early_bytes'], 'bytes')} {_fmt(finding['middle_bytes'], 'bytes')} "
+                f"{_fmt(finding['late_bytes'], 'bytes')}  +{_fmt(finding['growth_bytes'], 'bytes')}  {rate_text}"
+            )
+        if len(findings) > top:
+            lines.append(f"{len(findings) - top} more finding(s); --json lists all.")
+    elif growth["status"] == "no_sustained_growth":
+        lines.append("no sustained growth detected")
+    else:
+        lines.append("insufficient continuous measurements")
+    missing = (growth.get("untracked_rows") or {}).get("missing_started_at") or 0
+    if missing:
+        lines.append(f"{missing} row(s) missing creation time.")
+    return lines
 
 
 def to_text(d: dict, top: int = TOP) -> str:
@@ -385,4 +457,6 @@ def to_text(d: dict, top: int = TOP) -> str:
                            "and is not added to peak VRAM.")
         elif top == 0 and r["processes"]:
             out.append(f"{len(r['processes'])} process(es) omitted (--top 0); --json lists all.")
+        if "vram_growth" in r:
+            out += _growth_text(r, top)
     return "\n".join(out)

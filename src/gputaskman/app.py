@@ -226,7 +226,7 @@ it is never GPU bytes and never added to a GPU total. `n/a` means the OS wouldn'
 row seen from WSL); `…` means one more sample is needed. Inside WSL they describe the Linux VM.
 `--no-system` hides them.
 
-Keys: `↑/↓` select · `s` sort (underlined column header) · `c` chart · `a` show all · `p` pause · `?` this help · `q` quit
+Keys: `↑/↓` select · `s` or click a column label to sort (click again to reverse; active header underlined) · `c` chart · `a` show all · `p` pause · `?` this help · `q` quit
 
 All eight trend charts are visible by default. They stack in narrow terminals and
 share rows when there is room. Click the **Charts** dropdown to show all charts or
@@ -274,6 +274,31 @@ class HelpScreen(ModalScreen):
 METAL_CHARTS = ("GPU", "VRAM")
 
 
+def _text_sort(value: str, row: ProcRow) -> tuple[bool, str, str, int]:
+    """Case-insensitive text order; blank/unknown text stays last, like unknown counters."""
+    text = value.strip().casefold()
+    return (not text, text, row.name.casefold(), row.pid)
+
+
+def _counter_sort(value: float | None) -> tuple[bool, float]:
+    return (value is None, -value if value is not None else 0)
+
+
+def _paged_sort(row: ProcRow, snap: Snapshot) -> tuple[bool, float]:
+    if snap.backend == "metal":
+        return _counter_sort(row.gpu.graphics_swapped if row.gpu.attributed else None)
+    known = has_wddm_counters(snap, row) and row.gpu.paged_available
+    return _counter_sort(row.gpu.paged_out if known else None)
+
+
+def _engine_sort(row: ProcRow, snap: Snapshot, *names: str) -> tuple[bool, float, str, int]:
+    """Descending engine load; rows without engine counters rank last, never as a measured zero."""
+    if snap.backend == "metal" or not has_engine_counters(snap, row):
+        return (True, 0.0, row.name.casefold(), row.pid)
+    load = sum(row.gpu.engines.get(name, 0.0) for name in names)
+    return (False, -load, row.name.casefold(), row.pid)
+
+
 class GpuTaskManager(App):
     TITLE = "gputaskman"
     CSS = """
@@ -301,15 +326,29 @@ class GpuTaskManager(App):
         Binding("p", "pause", "Pause"),
         Binding("question_mark", "help", "Explain"),
     ]
-    SORTS = [("VRAM", lambda r: -(r.gpu.shown_vram or 0)), ("GPU%", lambda r: -r.gpu.gpu_pct),
-             ("Shared", lambda r: -r.gpu.shared),
-             ("paged", lambda r: -(r.gpu.paged_out if r.gpu.graphics_swapped is None else r.gpu.graphics_swapped)),
-             ("name", lambda r: r.name.lower())]
-    SYSTEM_SORTS = [("RAM", lambda r: (r.ram is None, -(r.ram or 0))),  # unknown last; a measured 0 is not unknown
-                    ("CPU%", lambda r: (r.cpu is None, -(r.cpu or 0)))]
+    # Starting at VRAM, left to right across the table's columns, wrapping back to PID then VRAM.
+    # The first item of each key marks missing readings independently of sort direction.
+    SORTS = [("VRAM", lambda r, s=None: _counter_sort(r.gpu.shown_vram)),
+             ("Shared", lambda r, s: _counter_sort(r.gpu.shared if has_shared_counters(s, r) else None)),
+             ("paged", _paged_sort),
+             ("GPU%", lambda r, s: _counter_sort(r.gpu.gpu_pct if has_engine_counters(s, r) else None)),
+             ("3D", lambda r, s: _engine_sort(r, s, "3d", "compute")),
+             ("Copy", lambda r, s: _engine_sort(r, s, "copy")),
+             ("Video", lambda r, s: _engine_sort(r, s, "decode", "encode", "video")),
+             ("RAM", lambda r, s: _counter_sort(r.ram)),
+             ("CPU%", lambda r, s: _counter_sort(r.cpu)),
+             ("inside", lambda r, s: _text_sort(r.inside, r)),
+             ("GPU", lambda r, s: (r.gpu_index is None or (s.backend == "wsl" and not r.host),
+                                   r.gpu_index, r.name.casefold(), r.pid)),
+             ("PID", lambda r, s: (False, r.pid, r.kind.casefold(), r.name.casefold())),
+             ("name", lambda r, s: _text_sort(r.name, r)),
+             ("Kind", lambda r, s: _text_sort(r.kind, r)),
+             ("Runtime", lambda r, s: _text_sort(" ".join(r.detail.runtimes[:3]), r))]
     # Which column each sort key orders (the sort lambdas above already set the direction).
-    SORT_COLUMNS = {"VRAM": "VRAM", "GPU%": "GPU%", "Shared": "Shared", "paged": "Paged",
-                    "name": "Process", "RAM": "RAM", "CPU%": "CPU%"}
+    SORT_COLUMNS = {"VRAM": "VRAM", "Shared": "Shared", "paged": "Paged", "GPU%": "GPU%",
+                    "3D": "3D", "Copy": "Copy", "Video": "Video", "RAM": "RAM", "CPU%": "CPU%",
+                    "inside": "What's inside", "GPU": "GPU", "PID": "PID", "name": "Process",
+                    "Kind": "Kind", "Runtime": "Runtime"}
     CHART_COLORS = {
         "GPU": "#4ade80",
         "SM clock": "#fb923c",
@@ -327,7 +366,6 @@ class GpuTaskManager(App):
         super().__init__()
         self.system = system
         self.vllm_endpoints = vllm_endpoints
-        self.sorts = self.SORTS + self.SYSTEM_SORTS if system else self.SORTS
         self.host_sample: HostSample | None = None
         self.host_error: str | None = None
         self._sampler: HostSampler | None = None
@@ -338,10 +376,12 @@ class GpuTaskManager(App):
         self.host = host
         self.snap: Snapshot | None = None
         self.snapshots: list[Snapshot] = []
+        self.sorts = self._visible_sorts()
         self._histories: dict[int, dict[str, deque]] = {}
         self._row_snapshots: dict[str, Snapshot] = {}
         self.selected_key: str | None = None  # ProcRow.key: Linux and Windows host PIDs can collide
         self.sort_idx = 0
+        self.sort_reverse = False
         self._shown_sort: str | None = None
         self.show_all = False
         self.paused = False
@@ -404,6 +444,10 @@ class GpuTaskManager(App):
             cols.append("GPU")
         return cols
 
+    def _visible_sorts(self):
+        columns = self._table_columns()
+        return [pair for pair in self.SORTS if self.SORT_COLUMNS[pair[0]] in columns]
+
     def _set_columns(self, t: DataTable, sort_name: str) -> None:
         """(Re)build headers, underlining the sorted column's label."""
         active = self.SORT_COLUMNS.get(sort_name)
@@ -411,6 +455,38 @@ class GpuTaskManager(App):
         for col in self._table_columns():
             label = Text(col, style="underline") if col == active else Text(col)
             t.add_column(label, key=col)
+        self._shown_sort = sort_name
+
+    def _mark_sort_column(self, t: DataTable, sort_name: str) -> None:
+        """Move the underline to the sorted column without rebuilding the table's columns."""
+        active = self.SORT_COLUMNS.get(sort_name)
+        for key, column in t.columns.items():
+            title = str(key.value)
+            column.label = Text(title, style="underline") if title == active else Text(title)
+
+    def _scroll_sort_into_view(self) -> None:
+        """Keep the sorted column's header visible when cycling with s on a narrow terminal."""
+        name = self.SORT_COLUMNS.get(self.sorts[self.sort_idx][0])
+        t = next(iter(self.query("#procs")), None)
+        if name is None or not isinstance(t, DataTable):
+            return
+        key = next((key for key in t.columns if str(key.value) == name), None)
+        if key is None:
+            return
+        viewport = t.scrollable_content_region.width
+        if viewport <= 0:
+            return
+        region = t._get_column_region(t.get_column_index(key))
+        left = float(t.scroll_x)
+        right = left + viewport
+        target = left
+        if region.x < left:
+            target = float(region.x)
+        elif region.x + region.width > right:
+            target = float(region.x + region.width - viewport)
+        target = max(0.0, min(target, float(t.max_scroll_x)))
+        if target != left:
+            t.scroll_to(x=target, y=None, animate=False, force=True)
 
     @work(thread=True, exclusive=True)
     def poll(self) -> None:
@@ -490,17 +566,21 @@ class GpuTaskManager(App):
                 hp = host.proc(row.pid, row.detail.create_time) if host and not row.host else None
                 row.ram, row.cpu = (hp.rss, hp.cpu_pct) if hp else (None, None)
         multi = len(snapshots) > 1
-        if self.snapshots and multi != (len(self.snapshots) > 1) and self.selected_key is not None:
+        columns_changed = multi != (len(self.snapshots) > 1)
+        if self.snapshots and columns_changed and self.selected_key is not None:
             if multi:
                 self.selected_key = f"0:{self.selected_key}"
             else:
                 self.selected_key = self.selected_key[2:] if self.selected_key.startswith("0:") else None
         self.snapshots = snapshots
-        table = self.query_one("#procs", DataTable)
-        if multi and "GPU" not in table.columns:
-            table.add_column("GPU", key="GPU")
-        elif not multi and "GPU" in table.columns:
-            table.remove_column("GPU")
+        if columns_changed:
+            active = self.sorts[self.sort_idx]
+            self.sorts = self._visible_sorts()
+            if active in self.sorts:
+                self.sort_idx = self.sorts.index(active)
+            else:
+                self.sort_idx = 0
+                self.sort_reverse = False
         self._row_snapshots = {}
         for index, snap in enumerate(snapshots):
             for row in snap.procs:
@@ -862,13 +942,23 @@ class GpuTaskManager(App):
             self.call_after_refresh(self.render_dashboard)
             self.call_after_refresh(self.render_inspector)  # its bar is sized to the window too
 
+    def _sorted_rows(self, rows: list[ProcRow], s: Snapshot) -> list[ProcRow]:
+        _, sort = self.sorts[self.sort_idx]
+
+        def key(row: ProcRow):
+            missing, *values = sort(row, self._row_snapshots.get(row.key, s))
+            # Reverse the values, not the placement of missing readings.
+            return (not missing if self.sort_reverse else missing, *values)
+
+        return sorted(rows, key=key, reverse=self.sort_reverse)
+
     def visible_rows(self, s: Snapshot) -> list[ProcRow]:
         rows = s.procs
         if not self.show_all:
             rows = [r for r in rows if not r.gpu.attributed or r.gpu.dedicated >= 32 << 20 or r.gpu.gpu_pct >= 1 or r.gpu.shared >= 64 << 20
                     or (r.gpu.wddm_dedicated_usage or 0) >= 32 << 20 or (r.gpu.wddm_shared_usage or 0) >= 64 << 20
                     or r.gpu.paged_out >= 128 << 20 or (r.gpu.graphics_swapped or 0) >= 128 << 20 or r.llm]
-        rows = sorted(rows, key=self.sorts[self.sort_idx][1])
+        rows = self._sorted_rows(rows, s)
         vm = next((i for i, r in enumerate(rows) if r.kind == "wsl-vm"), None)
         if vm is not None and self.sorts[self.sort_idx][0] == "VRAM":
             # Linux rows share the WSL VM row's total: keep them under it, ordered by their inferred sizes.
@@ -895,17 +985,21 @@ class GpuTaskManager(App):
 
     def render_table(self, s: Snapshot) -> None:
         t = self.query_one("#procs", DataTable)
+        saved_scroll_x = float(t.scroll_x)
         rows = [r for snap in self.snapshots for r in self.visible_rows(snap)] if len(self.snapshots) > 1 else self.visible_rows(s)
         if len(self.snapshots) > 1:
             rows = [r for r in rows if not (
                 self._row_snapshots[r.key].backend == "wsl" and not r.host and r.gpu_index != 0)]
-        if len(self.snapshots) > 1 and not any(snap.backend == "wsl" for snap in self.snapshots):
-            rows.sort(key=self.sorts[self.sort_idx][1])
+        if len(self.snapshots) > 1 and (self.sorts[self.sort_idx][0] != "VRAM"
+                                       or not any(snap.backend == "wsl" for snap in self.snapshots)):
+            rows = self._sorted_rows(rows, s)
         keep = self.selected_key
         sort_name = self.sorts[self.sort_idx][0]
-        if sort_name != self._shown_sort:  # only rebuild headers when the sort key changes
-            self._set_columns(t, sort_name)
-            self._shown_sort = sort_name
+        if [str(key.value) for key in t.columns] != self._table_columns():
+            self._set_columns(t, sort_name)  # GPU column appeared or disappeared
+        elif sort_name != self._shown_sort:
+            self._mark_sort_column(t, sort_name)
+        self._shown_sort = sort_name
         t.clear()
 
         def pct(v: float | None) -> Text:
@@ -969,6 +1063,9 @@ class GpuTaskManager(App):
                 t.move_cursor(row=t.get_row_index(keep), animate=False, scroll=False)
             except Exception:
                 pass
+        if saved_scroll_x:
+            # DataTable.clear() resets the horizontal scroll; keep a narrow/zoomed view in place.
+            t.scroll_to(x=min(saved_scroll_x, float(t.max_scroll_x)), y=None, animate=False, force=True)
         t.border_subtitle = f"sort: {self.sorts[self.sort_idx][0]}  ·  {'all' if self.show_all else 'top'} processes"
         if s.backend == "wsl" and not any(not r.host for r in s.procs):
             t.border_subtitle = WSL_EMPTY
@@ -1155,10 +1252,28 @@ class GpuTaskManager(App):
             self.selected_key = str(event.row_key.value)
             self.render_inspector()
 
-    def action_cycle_sort(self) -> None:
-        self.sort_idx = (self.sort_idx + 1) % len(self.sorts)
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        """Clicking a column label sorts by that column."""
+        column = str(event.column_key.value)
+        sort_name = next((name for name, col in self.SORT_COLUMNS.items() if col == column), None)
+        names = [name for name, _ in self.sorts]
+        if sort_name is None or sort_name not in names:
+            return
+        index = names.index(sort_name)
+        if index == self.sort_idx:
+            self.sort_reverse = not self.sort_reverse
+        else:
+            self.sort_idx = index
+            self.sort_reverse = False
         if self.snap:
             self.render_table(self.snap)
+
+    def action_cycle_sort(self) -> None:
+        self.sort_idx = (self.sort_idx + 1) % len(self.sorts)
+        self.sort_reverse = False
+        if self.snap:
+            self.render_table(self.snap)
+            self._scroll_sort_into_view()
 
     @property
     def available_charts(self) -> list[int]:
@@ -1173,7 +1288,7 @@ class GpuTaskManager(App):
         self.query_one("#chart-mode", Select).value = nxt
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "chart-mode" and isinstance(event.value, int):
+        if self.is_running and event.select.id == "chart-mode" and isinstance(event.value, int):
             self.chart_idx = event.value
             self.render_charts()
 
