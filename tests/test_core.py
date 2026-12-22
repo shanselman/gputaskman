@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, PropertyMock, patch
 
+import psutil
 from rich.console import Console
 from rich.table import Table
 from textual.geometry import Size
@@ -2958,6 +2959,83 @@ class IdentityTests(unittest.TestCase):
         self.assertTrue(inspector.needs_scan(ProcDetail(1, maps_time=now - 10, scan_mem=GiB), 2 * GiB, now))
         self.assertTrue(inspector.needs_scan(ProcDetail(1, maps_time=now - 200, scan_mem=GiB), GiB, now))
         self.assertFalse(inspector.needs_scan(ProcDetail(1, access_denied=True), GiB, now))
+
+    def test_proc_inspector_keeps_readable_fields_on_partial_access_denied(self):
+        class OtherUserProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def name(self):
+                return "ollama"
+
+            def exe(self):
+                raise psutil.AccessDenied(self.pid)
+
+            def cmdline(self):
+                return ["ollama", "runner", "--ctx-size", "8192"]
+
+            def create_time(self):
+                return 1700000123.5
+
+        class ElevatedWindowsProc:
+            def __init__(self, pid):
+                self.pid = pid
+
+            def name(self):
+                return "llama-server.exe"
+
+            def exe(self):
+                return r"C:\tools\llama-server.exe"
+
+            def cmdline(self):
+                raise psutil.AccessDenied(self.pid)
+
+            def create_time(self):
+                return 1700000456.25
+
+        class GoneProc:
+            def __init__(self, pid):
+                self.pid = pid
+                self.calls = []
+
+            def name(self):
+                return "exited"
+
+            def exe(self):
+                self.calls.append("exe")
+                raise psutil.NoSuchProcess(self.pid)
+
+            def cmdline(self):
+                self.calls.append("cmdline")
+                return ["should-not-run"]
+
+            def create_time(self):
+                self.calls.append("create_time")
+                return 1.0
+
+        with patch("gputaskman.procinfo.psutil.Process", OtherUserProc):
+            d = ProcInspector._new(4242)
+        self.assertEqual(d.name, "ollama")
+        self.assertEqual(d.exe, "")
+        self.assertEqual(d.cmdline, ["ollama", "runner", "--ctx-size", "8192"])
+        self.assertEqual(d.create_time, 1700000123.5)
+        self.assertTrue(d.access_denied)
+
+        with patch("gputaskman.procinfo.psutil.Process", ElevatedWindowsProc):
+            d = ProcInspector._new(4243)
+        self.assertEqual(d.name, "llama-server.exe")
+        self.assertEqual(d.exe, r"C:\tools\llama-server.exe")
+        self.assertEqual(d.cmdline, [])
+        self.assertEqual(d.create_time, 1700000456.25)
+        self.assertTrue(d.access_denied)
+
+        gone = GoneProc(4244)
+        with patch("gputaskman.procinfo.psutil.Process", return_value=gone):
+            d = ProcInspector._new(4244)
+        self.assertEqual(gone.calls, ["exe"])
+        self.assertEqual(d.cmdline, [])
+        self.assertEqual(d.create_time, 0.0)
+        self.assertTrue(d.access_denied)
 
     def test_decision_model_has_no_kv_cache_and_api_evidence(self):
         laya = gguf("modern-bert", **LAYA)

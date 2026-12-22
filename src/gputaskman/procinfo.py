@@ -784,12 +784,14 @@ class ProcInspector:
             d.name = p.name()
         except (psutil.Error, OSError):
             pass
-        try:
-            d.exe = p.exe()
-            d.cmdline = p.cmdline()
-            d.create_time = p.create_time()
-        except (psutil.Error, OSError):
-            d.access_denied = True
+        for attr, getter in (("exe", p.exe), ("cmdline", p.cmdline), ("create_time", p.create_time)):
+            try:
+                setattr(d, attr, getter())
+            except psutil.NoSuchProcess:
+                d.access_denied = True
+                return d
+            except (psutil.Error, OSError):
+                d.access_denied = True
         return d
 
     def needs_scan(self, d: ProcDetail, mem: float, now: float | None = None) -> bool:
