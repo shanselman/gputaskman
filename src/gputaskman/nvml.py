@@ -16,6 +16,8 @@ def format_metric(value: float | int | None, spec: str = "", unit: str = "") -> 
     than a full-precision fraction. Explicit specs ('.0f', '.1f') and the JSON data path are unaffected."""
     if value is None:
         return "N/A"
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return "N/A"
     if not spec and isinstance(value, float) and not value.is_integer():
         value = round(value)
     return f"{format(value, spec)}{unit}"
@@ -99,7 +101,8 @@ class Nvml:
             self.close()  # next low-frequency refresh retries driver initialization
             return
         self.driver = _try(N.nvmlSystemGetDriverVersion, default="") or ""
-        cv = _try(N.nvmlSystemGetCudaDriverVersion_v2) or _try(N.nvmlSystemGetCudaDriverVersion)
+        v2_cuda = getattr(N, "nvmlSystemGetCudaDriverVersion_v2", None)
+        cv = (_try(v2_cuda) if v2_cuda is not None else None) or _try(N.nvmlSystemGetCudaDriverVersion)
         if cv:
             self.cuda_version = f"{cv // 1000}.{(cv % 1000) // 10}"
 
@@ -134,7 +137,8 @@ class Nvml:
             dm = self._read(N.nvmlDeviceGetDriverModel, h)
             if dm:
                 d.driver_model = {0: "WDDM", 1: "TCC", 2: "MCDM"}.get(dm[0], str(dm[0]))
-            mem = self._read(N.nvmlDeviceGetMemoryInfo, h, N.nvmlMemory_v2) or self._read(N.nvmlDeviceGetMemoryInfo, h)
+            mem_v2 = getattr(N, "nvmlMemory_v2", None)
+            mem = (self._read(N.nvmlDeviceGetMemoryInfo, h, mem_v2) if mem_v2 is not None else None) or self._read(N.nvmlDeviceGetMemoryInfo, h)
             if mem is not None:
                 d.mem_total, d.mem_used = mem.total, mem.used
                 d.mem_reserved = getattr(mem, "reserved", None)
@@ -161,9 +165,11 @@ class Nvml:
             d.pcie_tx_kbs = self._read(N.nvmlDeviceGetPcieThroughput, h, N.NVML_PCIE_UTIL_TX_BYTES)
             d.pcie_gen = self._read(N.nvmlDeviceGetCurrPcieLinkGeneration, h)
             d.pcie_width = self._read(N.nvmlDeviceGetCurrPcieLinkWidth, h)
-            reasons = self._read(N.nvmlDeviceGetCurrentClocksEventReasons, h)
+            event_reasons_fn = getattr(N, "nvmlDeviceGetCurrentClocksEventReasons", None)
+            reasons = self._read(event_reasons_fn, h) if event_reasons_fn is not None else None
             if reasons is None:
-                reasons = self._read(N.nvmlDeviceGetCurrentClocksThrottleReasons, h)
+                throttle_reasons_fn = getattr(N, "nvmlDeviceGetCurrentClocksThrottleReasons", None)
+                reasons = self._read(throttle_reasons_fn, h) if throttle_reasons_fn is not None else None
             if reasons:
                 d.throttle = [n for bit, n in _THROTTLE.items() if reasons & bit]
             cc = self._read(N.nvmlDeviceGetCudaComputeCapability, h)

@@ -55,7 +55,11 @@ def _text(value) -> str:
 
 def _value(v) -> int | None:
     # NVML reports NVML_VALUE_NOT_AVAILABLE (unsigned -1) or None when a process's memory is hidden.
-    if v is None or v >= (1 << 63):
+    if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if isinstance(v, float) and (v != v or v in (float("inf"), float("-inf"))):
+        return None
+    if v < 0 or v >= (1 << 63):
         return None
     return int(v)
 
@@ -253,7 +257,8 @@ class TccCounters:
             return {}, {}
         handle, bus = located
         N = nvml_mod.N
-        memory = (nvml._read(N.nvmlDeviceGetMemoryInfo, handle, N.nvmlMemory_v2)
+        mem_v2 = getattr(N, "nvmlMemory_v2", None)
+        memory = ((nvml._read(N.nvmlDeviceGetMemoryInfo, handle, mem_v2) if mem_v2 is not None else None)
                   or nvml._read(N.nvmlDeviceGetMemoryInfo, handle))
         running = nvml._read(N.nvmlDeviceGetComputeRunningProcesses, handle)
         if nvml._faulted:
