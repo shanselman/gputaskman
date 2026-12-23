@@ -30,7 +30,10 @@ def load(path: str) -> dict:
         raw = f.read()
     # Windows PowerShell 5.1 redirects (`>`) as UTF-16; PowerShell 7 and other shells write UTF-8.
     text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
-    data = json.loads(text)
+    try:
+        data = json.loads(text)
+    except RecursionError as exc:
+        raise ValueError(f"{path} is too deeply nested to parse as JSON") from exc
     if not isinstance(data, dict) or not isinstance(data.get("processes"), list):
         raise ValueError(f"{path} is not a gputaskman --json snapshot")
     return data
@@ -126,14 +129,16 @@ def match(before: list[dict], after: list[dict]) -> list[tuple[dict | None, dict
     keys = [(_host_key(p), _num(p.get("pid"))) for p in before]
     valid_keys = [(host, pid) for (ok, host), pid in keys if ok and pid is not None]
     unique = {k for k in valid_keys if valid_keys.count(k) == 1}
+    after_keys = [(_host_key(p), _num(p.get("pid"))) for p in after]
+    valid_after = [(host, pid) for (ok, host), pid in after_keys if ok and pid is not None]
+    unique_after = {k for k in valid_after if valid_after.count(k) == 1}
     left = dict(enumerate(before))
     by_pid = {(host, pid): i for i, ((ok, host), pid) in enumerate(keys) if ok and (host, pid) in unique}
     pairs: list[tuple[dict | None, dict | None, str]] = []
     rest: list[dict] = []
-    for a in after:
-        a_host_ok, a_host = _host_key(a)
-        a_pid = _num(a.get("pid"))
-        i = by_pid.get((a_host, a_pid)) if a_host_ok and a_pid is not None else None
+    for a, ((a_host_ok, a_host), a_pid) in zip(after, after_keys):
+        key = (a_host, a_pid)
+        i = by_pid.get(key) if a_host_ok and a_pid is not None and key in unique_after else None
         if i is not None and i in left and not _recycled(left[i], a):
             b_name_ok, b_name = _name_key(left[i])
             a_name_ok, a_name = _name_key(a)
@@ -408,7 +413,8 @@ def _changed(p: dict) -> bool:
 
 def _pid(p: dict) -> str:
     b, a = p["pid_before"], p["pid_after"]
-    pid = str(a if b is None else b if a is None or a == b else f"{b}->{a}")
+    raw = a if b is None else b if a is None or a == b else f"{b}->{a}"
+    pid = "?" if raw is None else str(raw)
     return f"{'W' if p['host'] == 'windows' else 'H'}:{pid}" if p["host"] else pid
 
 
@@ -456,7 +462,7 @@ def to_text(d: dict) -> str:
                                ("paged_out_bytes", "paged-out memory"), ("vram_resident_bytes", "resident VRAM"),
                                ("gtt_resident_bytes", "resident GTT")):
                 c = measured[key]
-                if c["delta"] is None and _moved(c):
+                if _moved(c) and (key != "shared_bytes" or c["delta"] is None):
                     detail.append(f"  {label}  {_gb(c['before'])} -> {_gb(c['after'])}  {_signed(c['delta'])}")
         inf = p["inferred"]["vram_inferred_bytes"]
         if _moved(inf):
