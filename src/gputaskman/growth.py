@@ -74,6 +74,8 @@ def _step_ok(step: int, total: int) -> bool:
 
 def _finding(segment: dict):
     readings = segment["readings"]
+    if not readings:
+        return None, None
     start = readings[0][0]
     end = readings[-1][0]
     duration = _finite(end - start)
@@ -158,6 +160,9 @@ def analyze_run(run: list[dict], break_after: set[int] | None = None) -> dict:
                 missing_measured_bytes += 1
                 blocked.add(key)
                 continue
+            if taken is None:
+                blocked.add(key)
+                continue
             seen.add(key)
             current = open_segments.get(key)
             if current is not None:
@@ -174,9 +179,6 @@ def analyze_run(run: list[dict], break_after: set[int] | None = None) -> dict:
                 current["name"] = _label(row)
                 current["started_min"] = min(current["started_min"], started)
                 current["started_max"] = max(current["started_max"], started)
-            if taken is None:
-                blocked.add(key)
-                continue
             current["readings"].append((taken, measured))
         for key in list(open_segments):
             if key not in seen or key in blocked:

@@ -270,6 +270,22 @@ class GrowthTests(unittest.TestCase):
         self.assertEqual(len(growth["findings"]), 2)
         self.assertEqual([f["start"] for f in growth["findings"]], [EPOCH, EPOCH + 600])
 
+    def test_missing_or_nonfinite_taken_does_not_crash(self):
+        from gputaskman.growth import analyze_run
+
+        for bad_taken in (None, float("nan"), float("inf")):
+            result = analyze_run([{"taken": bad_taken, "processes": [proc(vram=mib(100))]}])
+            self.assertEqual(result["eligible_segments"], 0)
+            self.assertEqual(result["findings"], [])
+            self.assertEqual(result["status"], "insufficient_continuous_measurements")
+
+        samples = series(RISE) + [{"taken": None, "processes": [proc(vram=mib(200))]}] + [
+            snap(EPOCH + 600 + i * 60, [proc(vram=mib(v))]) for i, v in enumerate(RISE)
+        ]
+        growth = analyze_run(samples)
+        self.assertEqual(growth["eligible_segments"], 2)
+        self.assertEqual(len(growth["findings"]), 2)
+
     def test_exact_and_just_below_thresholds(self):
         base = 10 * MiB
         exact = series((0, 0, 0, 0, 0, 0, 0, 0, 0))
