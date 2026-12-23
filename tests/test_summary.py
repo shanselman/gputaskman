@@ -129,6 +129,21 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("2 more process(es)", text)
         self.assertNotRegex(text, r"(?m)^vram\s")
 
+    def test_tied_process_peaks_have_a_stable_top_cutoff(self):
+        rows = [proc("worker", GiB, 5, host="windows"), proc("worker", GiB, 5),
+                proc("editor", GiB, 5), proc("browser", GiB, 10), proc("unknown")]
+        for order in (rows, rows[::-1]):
+            result = summarize([snap(0, order)])
+            procs = result["runs"][0]["processes"]
+            self.assertEqual([(p["name"], p["host"]) for p in procs],
+                             [("browser", None), ("editor", None), ("worker", None),
+                              ("worker", "windows"), ("unknown", None)])
+            self.assertIsNone(procs[-1]["peak_vram_bytes"])
+            text = to_text(result, top=3)
+            self.assertRegex(text, r"(?m)^worker\s+1\.00 GB")
+            self.assertNotIn("W:worker", text)
+            self.assertIn("2 more process(es)", text)
+
     def test_process_vram_peaks_ignore_inferred_and_shared_resident_bytes(self):
         samples = [
             snap(0, [
