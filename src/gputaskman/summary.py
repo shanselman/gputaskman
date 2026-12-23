@@ -248,7 +248,8 @@ def _processes(run: list[dict]) -> list[dict]:
             "peak_vram_bytes": max(vram.get((host, name), ()), default=None),
             "peak_graphics_swapped_bytes": max(swapped.get((host, name), ()), default=None),
             "peak_gpu_pct": max(busy.get((host, name), ()), default=None)} for (host, name), n in seen.items()]
-    out.sort(key=lambda p: ((rank := _larger_peak(p)) is None, -(rank or 0), -(p["peak_gpu_pct"] or 0)))
+    out.sort(key=lambda p: ((rank := _larger_peak(p)) is None, -(rank or 0), -(p["peak_gpu_pct"] or 0),
+                            p["name"], p["host"] or ""))
     return out
 
 
