@@ -213,9 +213,10 @@ class GgufInfo:
 
 
 class _Reader:
-    def __init__(self, f, version: int):
+    def __init__(self, f, version: int, file_size: int | None = None):
         self.f = f
         self.v = version
+        self.file_size = file_size
 
     def unpack(self, fmt: str):
         return struct.unpack(fmt, self.read(struct.calcsize(fmt)))[0]
@@ -229,6 +230,11 @@ class _Reader:
             raise EOFError("truncated GGUF header")
         return data
 
+    def skip(self, n: int) -> None:
+        if self.file_size is not None and self.f.tell() + n > self.file_size:
+            raise EOFError("truncated GGUF header")
+        self.f.seek(n, 1)
+
     def string(self) -> str:
         """A key or tensor name."""
         n = self.length()
@@ -237,7 +243,7 @@ class _Reader:
         return self.read(n).decode("utf-8", "replace")
 
     def skip_string(self) -> None:
-        self.f.seek(self.length(), 1)
+        self.skip(self.length())
 
     def value(self, vtype: int, depth: int = 0):
         if vtype in _SCALARS:
@@ -245,7 +251,7 @@ class _Reader:
         if vtype == _STRING:
             n = self.length()
             if n > _MAX_STRING:
-                self.f.seek(n, 1)
+                self.skip(n)
                 return f"<string[{n} bytes]>"
             return self.read(n).decode("utf-8", "replace")
         if vtype == _ARRAY:
@@ -258,7 +264,7 @@ class _Reader:
                 if n <= 4096:
                     raw = self.read(size * n)
                     return list(struct.unpack("<" + _SCALARS[etype][1] * n, raw))
-                self.f.seek(size * n, 1)
+                self.skip(size * n)
                 return f"<array[{n}]>"
             if etype == _STRING:
                 for _ in range(n):
@@ -287,7 +293,7 @@ def _read_cached(path: str, size: int, mtime: float) -> GgufInfo:
                 info.error = "not a GGUF file"
                 return info
             info.version = struct.unpack("<I", f.read(4))[0]
-            r = _Reader(f, info.version)
+            r = _Reader(f, info.version, size)
             n_tensors = r.length()
             n_kv = r.length()
             for _ in range(n_kv):
@@ -318,10 +324,13 @@ def _read_cached(path: str, size: int, mtime: float) -> GgufInfo:
             info.error = f"invalid {key}: {value!r:.40}"
             return info
 
+    data_size = max(size - data_start, 0)
     tensors.sort()
     for i, (offset, name, n) in enumerate(tensors):
-        end = tensors[i + 1][0] if i + 1 < len(tensors) else size - data_start
-        info.tensors.append((name, n, max(end - offset, 0)))
+        clamped_offset = min(offset, data_size)
+        raw_end = tensors[i + 1][0] if i + 1 < len(tensors) else data_size
+        end = min(raw_end, data_size)
+        info.tensors.append((name, n, max(end - clamped_offset, 0)))
     _tally(info, info.tensors, complete=not info.split_part)
     return info
 
