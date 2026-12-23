@@ -71,7 +71,7 @@ class ProcRow:
     @property
     def key(self) -> str:
         """Unique row id: PIDs from other namespaces and local PIDs can collide."""
-        pid = f"{self.origin[0]}{self.pid}" if self.host else str(self.pid)
+        pid = f"{(self.origin[:1] or 'h')}{self.pid}" if self.host else str(self.pid)
         return f"{self.gpu_index}:{pid}" if self.gpu_index is not None else pid
 
     @property

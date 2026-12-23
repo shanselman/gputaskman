@@ -89,7 +89,7 @@ def hf_weight_name(path: str) -> str | None:
     m = _HF_BLOB.match(path)
     if not m:
         return None
-    repo_dir = os.path.join(m[1], f"models--{m[2]}--{m[3]}")
+    repo_dir = os.path.join(m[1] or os.sep, f"models--{m[2]}--{m[3]}")
     return _hf_weight_blobs(repo_dir, f"{m[2]}/{m[3]}").get(m[4])
 
 
@@ -141,13 +141,14 @@ def store_name(path: str, lmstudio: list[str] | None = None) -> str | None:
     """'qwen3:14b' (Ollama), 'org/repo' (Hugging Face cache) or 'publisher/repo' (LM Studio)."""
     m = _OLLAMA_BLOB.match(path)
     if m:
-        names = ollama_names(m[1]).get(m[2].lower())
+        names = ollama_names(m[1] or os.sep).get(m[2].lower())
         return ", ".join(sorted(set(names))) if names else None
     m = _HF_REPO.search(path)
     if m:
         return f"{m[1]}/{m[2]}"
     full = os.path.normcase(os.path.abspath(path))
-    for root in lmstudio if lmstudio is not None else lmstudio_dirs():
+    roots = [os.path.normcase(os.path.abspath(r)) for r in lmstudio] if lmstudio is not None else lmstudio_dirs()
+    for root in roots:
         prefix = root if root.endswith(os.sep) else root + os.sep
         if full.startswith(prefix):
             parts = os.path.relpath(full, root).split(os.sep)
