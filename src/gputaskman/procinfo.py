@@ -203,7 +203,7 @@ class ProcDetail:
             return VllmRole.WORKER
         if not cmd:
             return VllmRole.NONE
-        names = [arg.replace("\\", "/").rsplit("/", 1)[-1] for arg in cmd[:2]]
+        names = [arg.replace("\\", "/").rsplit("/", 1)[-1].lower() for arg in cmd[:2]]
         if len(cmd) >= 2 and names[0] in ("vllm", "vllm.exe") and cmd[1] == "serve":
             return VllmRole.SERVER
         if re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?(?:\.exe)?", names[0]):
