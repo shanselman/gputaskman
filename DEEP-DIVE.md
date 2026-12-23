@@ -1199,6 +1199,44 @@ A snapshot of 52 processes is about 27 KB, so one second between samples is roug
 `--interval 5` or more for long runs. The lines carry the same paths, command-line flags, model names, and
 local ports as `--json` (see [Privacy](#privacy-and-troubleshooting)), so review a recording before you share it.
 
+To keep only the neighbourhood of a spike, wait until device VRAM used is strictly above a threshold, then
+write one capture that existing `replay` and `summary` can read:
+
+```powershell
+uv run --locked gputaskman record --vram-above-gib 14 --before 60 --after 30 -o spike.jsonl
+uv run --locked gtm replay spike.jsonl
+uv run --locked gtm summary spike.jsonl
+```
+
+`--vram-above-gib` opts in. The threshold is a finite number of GiB, zero or greater, including fractions.
+`--before` defaults to 60 seconds and `--after` to 30. Both accept zero. `--before` or `--after` without the
+threshold is refused, including an explicit zero. A reading equal to the threshold does not trigger. The first
+sample can trigger. One GiB is 1,073,741,824 bytes; the comparison uses the unrounded recorded `vram_used`.
+Missing, `null`, negative, boolean, and non-finite readings cannot trigger. A measured zero is a valid reading.
+Process rows, inferred owners, and estimates are not used.
+
+Until a match, completed samples stay in memory. History older than `--before` is dropped. The retained JSON
+is also capped at 64 MiB; if that cap drops older samples, `record` warns once on stderr. `--before 0` keeps
+no history. On the first match the kept history is written oldest first, then the triggering sample once, then
+later samples through the trigger time plus `--after`, inclusive. A later high reading does not restart or
+extend that window. `--after 0` finishes immediately after the trigger. The capture uses the recorder's
+monotonic clock, so a wall-clock correction does not stretch or shrink it.
+
+The output file is not created, appended, or repaired until a match. If `--duration` ends first, `record` exits
+successfully, prints that nothing rose above the threshold, and leaves a missing destination absent and an
+existing file byte-for-byte unchanged, including a cut last line. Ctrl+C while waiting discards the buffer
+and says it stopped before any sample rose above the threshold.
+`--duration` is the whole time limit, including the wait. The run stops at the earlier of that limit and the
+post-trigger deadline, and it does not sleep past either one just to take another sample. If the run ends after
+a trigger but before the post-window finishes, the lines already written stay and stderr says the capture was
+shortened. A missing parent folder, a parent that is not a folder, a destination that is a folder, an empty
+output path, an existing destination that is not a regular file, such as a named pipe, or a Windows pipe path
+such as `\\.\pipe\NAME` or `\\?\pipe\NAME` is refused before sampling, with the same `cannot write` error
+style as ordinary `record`. Other write failures may still be discovered at trigger time. Sampling can miss a spike that
+rises and falls between polls. The capture is context around a high reading; it does not show what caused it.
+The lines still carry the same paths, command-line flags, model names, and local ports as `--json`, so review a
+capture before you share it.
+
 Any line of the file is a normal snapshot, so two of them can go to `diff`:
 
 ```powershell
@@ -1885,6 +1923,7 @@ downloads are bundled in this repository.
 | `app.py` / `report.py` / `cli.py` | TUI, text/JSON, and command-line entry points |
 | `diff.py` | Before/after comparison of two `--json` snapshots |
 | `record.py` | `gputaskman record`: appends one `--json` snapshot per interval to a JSON Lines file |
+| `capture.py` | Optional `record --vram-above-gib`: one in-memory pre-trigger window, then a single post-trigger capture |
 | `summary.py` | `gputaskman summary`: average and peak readings and top processes per run of a record file |
 | `growth.py` | Optional `summary --vram-growth`: continuous measured VRAM rises per host PID |
 | `compare.py` | `gputaskman compare`: offline comparison of two recorded runs |

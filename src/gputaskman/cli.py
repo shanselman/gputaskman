@@ -120,7 +120,17 @@ def record_main(argv: list[str]) -> None:
     ap.add_argument("-o", "--output", required=True, help="file to append to, one --json snapshot per line")
     ap.add_argument("--gpu", type=int, default=0, help="GPU to record (default 0; gputaskman --list-gpus shows the indexes)")
     ap.add_argument("-i", "--interval", type=float, default=1.0, help="seconds between samples (default 1)")
-    ap.add_argument("--duration", type=float, help="stop after this many seconds (default: until Ctrl+C)")
+    ap.add_argument("--duration", type=float,
+                    help="stop after this many seconds (default: until Ctrl+C); "
+                         "with --vram-above-gib the wait counts toward this limit")
+    ap.add_argument("--vram-above-gib", type=float,
+                    help="wait and keep one capture when device VRAM used is strictly above this many GiB; "
+                         "kept history is capped at 64 MiB and warns once if older samples are dropped; "
+                         "the output file is not created or changed until a trigger")
+    ap.add_argument("--before", type=float,
+                    help="seconds of history to keep before the trigger (default 60 with --vram-above-gib)")
+    ap.add_argument("--after", type=float,
+                    help="seconds to keep recording after the trigger (default 30 with --vram-above-gib)")
     ap.add_argument("--no-host", action="store_true",
                     help="WSL: don't read Windows host GPU counters through interop (WSL VM total, Windows apps)")
     ap.add_argument("--no-system", action="store_true", help="don't sample system RAM/CPU: no system section in the records")
@@ -133,27 +143,83 @@ def record_main(argv: list[str]) -> None:
         ap.error("--interval must be a finite number greater than zero")
     if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
         ap.error("--duration must be a finite number greater than zero")
+    trigger = args.vram_above_gib is not None
+    if (args.before is not None or args.after is not None) and not trigger:
+        ap.error("--before and --after need --vram-above-gib")
+    before = after = threshold = None
+    if trigger:
+        if not math.isfinite(args.vram_above_gib) or args.vram_above_gib < 0:
+            ap.error("--vram-above-gib must be a finite number zero or greater")
+        from .capture import Capture, threshold_bytes
+        try:
+            threshold = threshold_bytes(args.vram_above_gib)
+        except ValueError as error:
+            ap.error(str(error))
+        before = 60.0 if args.before is None else args.before
+        after = 30.0 if args.after is None else args.after
+        if not math.isfinite(before) or before < 0:
+            ap.error("--before must be a finite number zero or greater")
+        if not math.isfinite(after) or after < 0:
+            ap.error("--after must be a finite number zero or greater")
     _check_platform()
     _check_gpu(ap, args.gpu)
 
-    from .record import append_to, run, source
+    from .record import append_to, check_destination, run, run_capture, source
+
+    if not trigger:
+        try:
+            out = append_to(args.output)
+        except OSError as error:
+            ap.error(f"cannot write {args.output}: {error}")
+        count = 0
+        try:
+            with out, source(args.gpu, host=not args.no_host, system=not args.no_system,
+                             vllm_endpoints=endpoints) as sample:
+                span = f" for {args.duration:g} s" if args.duration is not None else ""
+                print(f"Recording GPU {args.gpu} every {args.interval:g} s{span} to {args.output}; "
+                      "press Ctrl+C to stop.", file=sys.stderr)
+                count = run(sample, out, interval=args.interval, duration=args.duration)
+        except KeyboardInterrupt:
+            pass  # Ctrl+C while starting up: nothing was recorded yet
+        except OSError as error:
+            ap.exit(1, f"{ap.prog}: recording to {args.output} failed: {error}\n")
+        print(f"Recorded {count} sample(s) to {args.output}", file=sys.stderr)
+        return
 
     try:
-        out = append_to(args.output)
+        check_destination(args.output)
     except OSError as error:
         ap.error(f"cannot write {args.output}: {error}")
+
     count = 0
+    triggered = shortened = interrupted = False
     try:
-        with out, source(args.gpu, host=not args.no_host, system=not args.no_system,
-                         vllm_endpoints=endpoints) as sample:
+        with source(args.gpu, host=not args.no_host, system=not args.no_system,
+                    vllm_endpoints=endpoints) as sample:
             span = f" for {args.duration:g} s" if args.duration is not None else ""
-            print(f"Recording GPU {args.gpu} every {args.interval:g} s{span} to {args.output}; "
-                  "press Ctrl+C to stop.", file=sys.stderr)
-            count = run(sample, out, interval=args.interval, duration=args.duration)
+            print(f"Waiting on GPU {args.gpu} every {args.interval:g} s{span} for VRAM above "
+                  f"{args.vram_above_gib:g} GiB, keeping {before:g} s before and {after:g} s after, "
+                  f"to {args.output}; press Ctrl+C to stop.", file=sys.stderr)
+            count, triggered, shortened, interrupted = run_capture(
+                sample, args.output, Capture(threshold, before, after),
+                interval=args.interval, duration=args.duration)
     except KeyboardInterrupt:
-        pass  # Ctrl+C while starting up: nothing was recorded yet
+        interrupted = True
     except OSError as error:
         ap.exit(1, f"{ap.prog}: recording to {args.output} failed: {error}\n")
+    if not triggered:
+        if interrupted:
+            print(f"Stopped before any sample rose above {args.vram_above_gib:g} GiB; "
+                  f"{args.output} was left unchanged.", file=sys.stderr)
+        else:
+            print(f"No sample rose above {args.vram_above_gib:g} GiB; {args.output} was left unchanged.",
+                  file=sys.stderr)
+        return
+    if count == 0:
+        print(f"Stopped before anything was written to {args.output}.", file=sys.stderr)
+        return
+    if shortened:
+        print(f"Capture stopped before the {after:g} s post-trigger window finished.", file=sys.stderr)
     print(f"Recorded {count} sample(s) to {args.output}", file=sys.stderr)
 
 

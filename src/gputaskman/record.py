@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 import time
 from contextlib import ExitStack, contextmanager
 
@@ -30,25 +32,112 @@ def make_sample(collect, system=None, *, vllm_endpoints: EndpointSampler | None 
 
 
 def run(sample, out, *, interval: float, duration: float | None = None,
-        clock=time.monotonic, sleep=time.sleep) -> int:
+        clock=None, sleep=None) -> int:
     """Write one compact JSON line per interval, flushed as it goes; return how many were written.
 
     Stops after duration seconds, or on Ctrl+C. An interrupted sample writes nothing, so every line is complete.
     A slow sample delays the next one instead of triggering a burst to catch up.
     """
+    def emit(_at, data):
+        out.write(json.dumps(data, default=str, separators=(",", ":")) + "\n")
+        out.flush()
+        return 1
+
+    count, _interrupted, _due = _loop(sample, emit, interval=interval, duration=duration, clock=clock, sleep=sleep)
+    return count
+
+
+def run_capture(sample, path: str, capture, *, interval: float, duration: float | None = None,
+                clock=None, sleep=None):
+    """Sample until one VRAM trigger, writing history only after the match."""
+    out = None
+    last_at = None
+    flushed = 0
+
+    def emit(at, data):
+        nonlocal out, last_at, flushed
+        lines = capture.observe(at, data)
+        if not lines:
+            return 0
+        if out is None:
+            out = append_to(path)
+        for line in lines:
+            out.write(line + "\n")
+            flushed += 1
+            out.flush()
+        last_at = at
+        return 0
+
+    def halt(due):
+        if due is None:
+            return capture.done
+        if capture.triggered and capture.triggered_at is not None and due > capture.triggered_at + capture.after:
+            return True
+        return False
+
+    interrupted = False
+    next_due = None
+    try:
+        _count, interrupted, next_due = _loop(sample, emit, interval=interval, duration=duration,
+                                             clock=clock, sleep=sleep, halt=halt)
+    finally:
+        if out is not None:
+            try:
+                out.close()
+            except KeyboardInterrupt:
+                interrupted = True
+    shortened = False
+    if capture.triggered and interrupted:
+        shortened = True
+    elif capture.triggered and not capture.done:
+        deadline = capture.triggered_at + capture.after
+        schedule_done = last_at is not None and (last_at >= deadline or next_due > deadline)
+        shortened = not schedule_done
+    return flushed, capture.triggered, shortened, interrupted
+
+
+def _loop(sample, emit, *, interval: float, duration: float | None, clock, sleep, halt=None):
+    clock = time.monotonic if clock is None else clock
+    sleep = time.sleep if sleep is None else sleep
     count = 0
+    interrupted = False
     start = due = clock()
     try:
         while duration is None or due - start < duration:
+            if halt is not None and halt(due):
+                break
             if (wait := due - clock()) > 0:
                 sleep(wait)
-            out.write(json.dumps(sample(), default=str, separators=(",", ":")) + "\n")
-            out.flush()
-            count += 1
+            at = clock()
+            count += emit(at, sample())
+            if halt is not None and halt(None):
+                due = max(due + interval, clock())
+                break
             due = max(due + interval, clock())
     except KeyboardInterrupt:
-        pass
-    return count
+        interrupted = True
+    return count, interrupted, due
+
+
+def windows_pipe_path(path: str) -> bool:
+    normalized = path.replace("/", "\\").lower()
+    return normalized in (r"\\.\pipe", r"\\?\pipe") or normalized.startswith((r"\\.\pipe" + "\\", r"\\?\pipe" + "\\"))
+
+
+def check_destination(path: str) -> None:
+    if not path:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    if windows_pipe_path(path):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+    parent = os.path.dirname(path) or os.curdir
+    if not os.path.exists(parent):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+    if not os.path.isdir(parent):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
+    if os.path.isdir(path):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+    if os.path.exists(path) and not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
 
 
 def append_to(path: str):
