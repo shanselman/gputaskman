@@ -636,6 +636,47 @@ class LoadAndCliTests(unittest.TestCase):
         self.assertEqual(bool_pid["processes"][0]["match"], "name")
         self.assertIsNone(bool_pid["processes"][0]["pid_after"])
 
+    def test_duplicate_pid_in_after_is_not_paired(self):
+        before = [{"pid": 100, "name": "llama", "host": None}]
+        after = [
+            {"pid": 100, "name": "llama", "host": None, "vram_bytes": GiB},
+            {"pid": 100, "name": "llama", "host": None, "vram_bytes": 2 * GiB},
+        ]
+        pairs = [(b and b["pid"], a and a["pid"], h) for b, a, h in match(before, after)]
+        self.assertEqual(pairs, [(None, 100, "new"), (None, 100, "new"), (100, None, "gone")])
+
+    def test_to_text_shows_committed_delta_and_unknown_pid_marker(self):
+        MiB = 1 << 20
+        b = {
+            "gpu": "RTX",
+            "backend": "wddm",
+            "processes": [
+                {"pid": 42, "name": "app", "vram_bytes": 100 * MiB, "shared_bytes": 0, "committed_bytes": 100 * MiB},
+                {"pid": None, "name": "ghost", "vram_bytes": 100 * MiB},
+            ],
+        }
+        a = {
+            "gpu": "RTX",
+            "backend": "wddm",
+            "processes": [
+                {"pid": 42, "name": "app", "vram_bytes": 100 * MiB, "shared_bytes": 0, "committed_bytes": 500 * MiB},
+            ],
+        }
+        text = to_text(diff(b, a))
+        self.assertIn("committed memory", text)
+        self.assertNotIn(" None ", text)
+        self.assertIn("?", text)
+
+    def test_load_rejects_deeply_nested_json_as_value_error(self):
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".json") as f:
+            f.write("[" * 5000 + "]" * 5000)
+            path = f.name
+        try:
+            with self.assertRaises(ValueError):
+                load(path)
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()
