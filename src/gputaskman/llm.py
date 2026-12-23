@@ -61,25 +61,39 @@ def sleep_idle_enabled(cmd: list[str]) -> bool:
 
 def parse_flags(cmd: list[str]) -> dict:
     out: dict = {}
-    for i, arg in enumerate(cmd):
+    i = 0
+    while i < len(cmd):
+        arg = cmd[i]
         key, val = arg, None
         if arg.startswith("--") and "=" in arg:
             key, val = arg.split("=", 1)
+        if is_secret_flag(key):
+            i += 2 if val is None else 1
+            continue
         if key in _BOOL_FLAGS:
             out[_BOOL_FLAGS[key]] = True
-        elif key in _FLAGS:
+            i += 1
+            continue
+        if key in _FLAGS:
+            consumed = 1
             if val is None and i + 1 < len(cmd):
                 val = cmd[i + 1]
+                consumed = 2
             if val is not None:
                 name = _FLAGS[key]
                 if name in ("ctx", "ngl", "parallel", "port"):
                     try:
-                        out[name] = int(val)
+                        parsed = int(val)
+                        if name == "ngl" or parsed >= 0:
+                            out[name] = parsed
                     except ValueError:
                         if name == "ngl" and val in ("all", "auto"):
                             out[name] = -1
                 else:
                     out[name] = val
+            i += consumed
+            continue
+        i += 1
     return out
 
 
@@ -1210,7 +1224,8 @@ class LlmView:
         g = self.models[i]
         if f and f.kind_hint:
             return f.store_name or os.path.basename(f.path)
-        return (f.store_name if f and f.store_name else None) or g.metadata.get("general.basename") or g.name
+        base = g.metadata.get("general.basename")
+        return (f.store_name if f and f.store_name else None) or (base if isinstance(base, str) and base else None) or g.name
 
     def kind_label(self, i: int) -> str:
         f = self.files[i] if i < len(self.files) else None
@@ -1291,9 +1306,11 @@ def _merge_api(files: list[MappedModel], server: ServerInfo | None, host: Server
         for f in files:
             if not f.has_model_evidence:
                 continue
-            names = set((f.store_name or "").split(", "))
+            if not f.store_name:
+                continue
+            names = set(f.store_name.split(", "))
             for om in front.models:
-                if om["name"] in names:
+                if om["name"] and om["name"] in names:
                     f.add_source("api")
                     matched.append(om)
     return matched
@@ -1435,9 +1452,9 @@ def build_view(d: ProcDetail, vram: float, shared: float, server: ServerInfo | N
     ctv = str(v.flags.get("ctv", "f16")).lower()
     v.kv_type = ctk if ctk == ctv else f"K {ctk}/V {ctv}"
     if main:
-        elems = main.kv_bytes_per_token(1.0)  # K+V elements per token (K and V are usually equal width)
-        if elems:
-            v.kv_per_token = int(elems * (KV_TYPE_BYTES.get(ctk, 2) + KV_TYPE_BYTES.get(ctv, 2)) / 2)
+        kv_bytes = main.kv_bytes_per_token(KV_TYPE_BYTES.get(ctk, 2), KV_TYPE_BYTES.get(ctv, 2))
+        if kv_bytes:
+            v.kv_per_token = kv_bytes
     v.n_ctx = v.flags.get("ctx") or (server.n_ctx if server and server.kind == "llama-server" else None)
     if main:
         for om in matched or (server.models if server and server.kind == "ollama" else []):
@@ -1451,7 +1468,7 @@ def build_view(d: ProcDetail, vram: float, shared: float, server: ServerInfo | N
     weights = sum(g.gpu_weight_bytes(ngl) for g in v.models if g.kind != "LoRA adapter")
     weights += sum(g.tensor_bytes for g in v.models if g.kind == "LoRA adapter")
     held = total + int(other_gpu_vram) if total is not None and other_gpus else total
-    measured_peers = other_gpus > 0 and other_gpu_vram > 0
+    measured_peers = other_gpus > 0 and int(other_gpu_vram) > 0
     device = v.flags.get("device")
     one_device = (v.flags.get("split_mode") == "none"
                   or bool(device and device != "none" and not device.startswith("-") and "," not in device))
@@ -1485,14 +1502,14 @@ def build_view(d: ProcDetail, vram: float, shared: float, server: ServerInfo | N
         v.notes.append(f"This process's VRAM on {unknown_gpus} other GPU{'s' if unknown_gpus > 1 else ''} is not "
                        f"measured (the driver hides it, or its owner is not proven), so it is unknown, not zero{left_out}.")
     kv_on_cpu = bool(v.offload and v.offload.runtime == "llama.cpp" and v.offload.kv_offload is False)
-    kv = 0 if kv_on_cpu else (v.kv_per_token * v.n_ctx if (v.kv_per_token and v.n_ctx) else 0)
+    kv = 0 if kv_on_cpu else (v.kv_per_token * v.n_ctx if (v.kv_per_token and v.n_ctx and v.n_ctx > 0) else 0)
     if kv_on_cpu:
         v.notes.append("KV cache offload disabled (--no-kv-offload): KV cache is configured for host/CPU memory, "
                        "so it is left out of this GPU's VRAM estimate.")
     share = ", this GPU's share" if v.spread else ""
     if v.placement_unknown:
         weights = kv = 0
-    elif v.spread:  # layers, and the KV cache of each layer, are divided between the GPUs
+    elif v.spread and held:  # layers, and the KV cache of each layer, are divided between the GPUs
         weights, kv = weights * total // held, kv * total // held
     if total is not None and weights > total:
         weights = total  # the segments describe this GPU's VRAM only
