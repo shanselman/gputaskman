@@ -75,7 +75,7 @@ def load(path: str, breaks: list[int] | None = None) -> tuple[list[dict], int]:
             continue
         try:
             s = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             skipped += 1
             if samples:
                 pending_break = True

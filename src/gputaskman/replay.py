@@ -519,7 +519,13 @@ class ReplayApp(App):
     def action_peak_memory(self) -> None:
         target = peak_memory_index(self.recording.frames, self.playback.index)
         if target is None:
-            untimed = _number(self.recording.frames[self.playback.index].get("taken")) is None
+            idx = self.playback.index
+            if 0 <= idx < len(self.recording.frames):
+                untimed = _number(self.recording.frames[idx].get("taken")) is None
+            elif 0 <= idx < len(self.recording.taken):
+                untimed = _number(self.recording.taken[idx]) is None
+            else:
+                untimed = True
             self._notice = _NO_TIME if untimed else _NO_PEAK
             self.refresh_view()
             return
