@@ -38,7 +38,7 @@ def hwmon_temps(hwmon: str) -> dict:
     entry: dict = {"hwmon": os.path.basename(hwmon), "units": {"temp*_input": "milli-C", "temp*_crit": "milli-C"},
                    "files": {}}
     try:
-        with open(os.path.join(hwmon, "name")) as f:
+        with open(os.path.join(hwmon, "name"), encoding="utf-8", errors="replace") as f:
             entry["name"] = f.read().strip()
     except OSError as error:
         entry["name"] = None
@@ -51,7 +51,7 @@ def hwmon_temps(hwmon: str) -> dict:
         return entry
     for name in names:
         try:
-            with open(os.path.join(hwmon, name)) as f:
+            with open(os.path.join(hwmon, name), encoding="utf-8", errors="replace") as f:
                 entry["files"][name] = f.read().strip()
         except OSError as error:
             entry["files"][name] = {"error": _error(error)}

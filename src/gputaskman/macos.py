@@ -194,16 +194,25 @@ def parse_clients(entries: list | None) -> dict[int, dict[int, int]]:
     accumulated time with it, so per-process sums would drop and hide real work."""
     out: dict[int, dict[int, int]] = defaultdict(dict)
     for i, e in enumerate(entries or []):
+        if not isinstance(e, dict):
+            continue
         m = _CREATOR.match(str(e.get("IOUserClientCreator", "")))
         if not m:
             continue
-        cid = e.get("IORegistryEntryID", -1 - i)
+        raw_cid = e.get("IORegistryEntryID")
+        cid = raw_cid if isinstance(raw_cid, int) and not isinstance(raw_cid, bool) else -1 - i
         usage = e.get("AppUsage")
         if isinstance(usage, list):
-            elapsed = sum(int(u.get("accumulatedGPUTime", 0))
-                          for u in usage if isinstance(u, dict))
+            elapsed = 0
+            for u in usage:
+                if not isinstance(u, dict):
+                    continue
+                raw_t = u.get("accumulatedGPUTime", 0)
+                if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
+                    elapsed += int(raw_t)
         else:
-            elapsed = int(e.get("accumulatedGPUTime", 0))
+            raw_t = e.get("accumulatedGPUTime", 0)
+            elapsed = int(raw_t) if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) else 0
         out[int(m[1])][cid] = elapsed
     return dict(out)
 
@@ -351,13 +360,15 @@ class FootprintPoller:
     def set_targets(self, targets: list[tuple[int, object, bool]]) -> None:
         """[(pid, identity, busy)], busiest first. Anything else, or a PID whose identity changed, is forgotten."""
         with self._lock:
+            prev_targets = self._targets
             self._targets = {pid: (ident, busy) for pid, ident, busy in targets}
             for store in (self._sizes, self._due, self._fails, self._retry):
                 for pid in list(store):
                     if pid not in self._targets:
                         del store[pid]
             for pid, (ident, _) in self._targets.items():
-                if pid in self._sizes and self._sizes[pid][0] != ident:  # reused PID
+                prev_ident = self._sizes[pid][0] if pid in self._sizes else (prev_targets[pid][0] if pid in prev_targets else ident)
+                if prev_ident != ident:  # reused PID
                     for store in (self._sizes, self._due, self._fails, self._retry):
                         store.pop(pid, None)
         self._wake.set()
@@ -671,7 +682,10 @@ def memory_maps(pid: int, max_regions: int = 200_000) -> list[MappedFile]:
             files[path] = files.get(path, 0) + info.pages_resident * page
         if info.size == 0:
             break
-        addr = info.address + info.size
+        next_addr = info.address + info.size
+        if next_addr >= (1 << 64) or next_addr <= addr:
+            break
+        addr = next_addr
     if n == 0:
         raise PermissionError(f"cannot read the address space of pid {pid}")
     return [MappedFile(p, rss) for p, rss in files.items()]

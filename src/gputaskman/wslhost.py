@@ -175,9 +175,7 @@ def parse_line(line: str, now: float | None = None) -> HostSample | None:
                 raise TypeError("boolean counter value")
             value = float(raw_val)
         except (TypeError, ValueError, OverflowError, IndexError, KeyError):
-            if counter == "utilization percentage":
-                continue
-            value = -1.0  # A named memory instance with no usable value makes the sum incomplete.
+            value = -1.0  # A named counter instance with no usable value makes its group incomplete.
         if counter == "utilization percentage":
             m = _ENGINE_RE.match(instance)
             if m:
@@ -383,7 +381,7 @@ class ContextTracker:
                 luid = int(raw_luid)
                 self.cached_foreign = foreign
                 self.luid = luid
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
             pass
 
     def _reset(self) -> None:

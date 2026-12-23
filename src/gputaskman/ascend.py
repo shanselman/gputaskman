@@ -95,12 +95,13 @@ def parse_info(text: str) -> list[dict]:
             mt = re.search(r"(?<![0-9])([0-9]{1,15})\s*/\s*([0-9]{1,15})(?![0-9])", cells[2])
             ht = head[2].split()
             ct = cells[2].split()
+            aicore_ok = bool(ct and _ASCII_INT_RE.fullmatch(ct[0]) and (mt is None or mt.start() > 0))
             chips.append({
                 "npu": int(hm.group(1)), "name": hm.group(2),
                 "health": head[1], "power": ht[0] if ht else None,
                 "temp": int(ht[1]) if len(ht) > 1 and _ASCII_SIGNED_INT_RE.fullmatch(ht[1]) else None,
                 "chip": int(m.group(1)), "device": int(m.group(2)), "bus": cells[1],
-                "aicore": int(ct[0]) if ct and _ASCII_INT_RE.fullmatch(ct[0]) else None,
+                "aicore": int(ct[0]) if aicore_ok else None,
                 "mem_used": int(mt.group(1)) if mt else None,
                 "mem_total": int(mt.group(2)) if mt else None,
             })
@@ -114,7 +115,7 @@ def parse_info(text: str) -> list[dict]:
 
 
 _WATCH_RE = re.compile(
-    r"^\s*(\d+)\s+(\d+)\s+(\S+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$")
+    r"^\s*([0-9]{1,9})\s+([0-9]{1,9})\s+(\S+)\s+(-?[0-9]{1,9})\s+([0-9]{1,9})\s+([0-9]{1,9})\s+([0-9]{1,9})\s+([0-9]{1,9})\s+([0-9]{1,9})\s*$")
 
 
 def parse_watch_line(line: str) -> dict | None:
