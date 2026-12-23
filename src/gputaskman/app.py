@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 
 from rich.console import Group
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from textual import work
@@ -1082,9 +1083,10 @@ class GpuTaskManager(App):
             panel.update(Text("Select a process (↑/↓) to see what's inside its GPU memory.  Press ? to learn what's knowable.", style="grey62"))
             return
         where = {"windows": "Windows PID ", "outside": "host PID ", "nvml": "host PID "}.get(r.origin, "") if r.host else ""
-        panel.border_title = f"{r.name} ({where}{r.pid}) - {r.kind}"
+        title = f"{r.name} ({where}{r.pid}) - {r.kind}"
         if r.gpu_index is not None:
-            panel.border_title += " - GPU unknown" if s.backend == "wsl" and not r.host else f" - GPU {r.gpu_index}"
+            title += " - GPU unknown" if s.backend == "wsl" and not r.host else f" - GPU {r.gpu_index}"
+        panel.border_title = escape(title)
         out: list = []
         e = r.gpu.engines
         wddm = has_wddm_counters(s, r)
@@ -1186,7 +1188,8 @@ class GpuTaskManager(App):
                     mt.add_column(col)
                 for i, g in enumerate(v.models):
                     f = v.files[i] if i < len(v.files) else None
-                    mt.add_row(Text(v.kind_label(i), style="magenta"), v.label(i), g.arch, g.params_label, g.quant,
+                    mt.add_row(Text(v.kind_label(i), style="magenta"), Text(str(v.label(i))), Text(g.arch),
+                               Text(g.params_label), Text(g.quant),
                                str(g.n_layers or ""), f"{g.ctx_train:,}" if g.ctx_train else "",
                                gb(g.gpu_weight_bytes()), Text(f.evidence if f else "", style="green"),
                                Text(v.file_label(i), style="grey50", overflow="ellipsis"))
