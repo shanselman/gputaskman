@@ -180,7 +180,7 @@ class GgufInfo:
             total = self.tensor_bytes - self.ple_bytes
         return total
 
-    def kv_bytes_per_token(self, type_bytes: float = 2.0) -> int | None:
+    def kv_bytes_per_token(self, type_bytes: float = 2.0, v_type_bytes: float | None = None) -> int | None:
         """Per-token KV cache cost (K+V of each layer that keeps one) at the given element size (f16 = 2).
         A recurrent layer keeps a fixed-size state per sequence instead, so it adds nothing here."""
         L = self.n_layers
@@ -208,8 +208,8 @@ class GgufInfo:
         else:
             return None
         recurrent = self.recurrent_layers or [False] * L
-        elems = sum(h * (k_len + v_len) for h, r in zip(per_layer, recurrent) if not r)
-        return int(elems * type_bytes)
+        v_bytes = type_bytes if v_type_bytes is None else v_type_bytes
+        return int(sum(h * (k_len * type_bytes + v_len * v_bytes) for h, r in zip(per_layer, recurrent) if not r))
 
 
 class _Reader:
