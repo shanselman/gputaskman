@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import math
+
 from .telemetry import DeviceTelemetry as NvDevice
 
 try:
     import pynvml as N
 except ImportError:  # pragma: no cover
     N = None
+
+
+def _valid_bytes(v) -> int | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        if not math.isfinite(v) or v < 0 or v >= (1 << 63):
+            return None
+    except OverflowError:
+        return None
+    return int(v)
 
 
 def format_metric(value: float | int | None, spec: str = "", unit: str = "") -> str:
@@ -136,9 +149,10 @@ class Nvml:
                 d.driver_model = {0: "WDDM", 1: "TCC", 2: "MCDM"}.get(dm[0], str(dm[0]))
             mem = self._read(N.nvmlDeviceGetMemoryInfo, h, N.nvmlMemory_v2) or self._read(N.nvmlDeviceGetMemoryInfo, h)
             if mem is not None:
-                d.mem_total, d.mem_used = mem.total, mem.used
-                d.mem_reserved = getattr(mem, "reserved", None)
-                d.mem_free = getattr(mem, "free", None)
+                d.mem_total = _valid_bytes(getattr(mem, "total", None))
+                d.mem_used = _valid_bytes(getattr(mem, "used", None))
+                d.mem_reserved = _valid_bytes(getattr(mem, "reserved", None))
+                d.mem_free = _valid_bytes(getattr(mem, "free", None))
             u = self._read(N.nvmlDeviceGetUtilizationRates, h)
             if u is not None:
                 d.util_gpu, d.util_mem = u.gpu, u.memory

@@ -201,6 +201,45 @@ class LinuxCountersTests(unittest.TestCase):
         self.assertIsNone(data["vram_used"])
         self.assertIsNone(data["counter_status"])
 
+    def test_invalid_device_memory_does_not_leak_through_telemetry_fallback(self):
+        for bad_used in (NOT_AVAILABLE, float("nan"), -1, True):
+            with self.subTest(bad_used=bad_used):
+                data = to_dict(self.collect(FakeNvml(used=bad_used), telemetry=True))
+                self.assertIsNone(data["vram_used"])
+                self.assertIsNone(data["device"]["mem_used"])
+
+        zero = to_dict(self.collect(FakeNvml(used=0), telemetry=True))
+        self.assertEqual(zero["vram_used"], 0)
+        self.assertEqual(zero["device"]["mem_used"], 0)
+
+        # Valid telemetry fallback still works when adapter memory is unavailable.
+        fake = FakeNvml(used=2 * GiB)
+        fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=[
+            RuntimeError("adapter memory failed"),
+            RuntimeError("adapter legacy failed"),
+            SimpleNamespace(total=24 * GiB, used=2 * GiB, free=22 * GiB, reserved=0),
+        ])
+        fallback = to_dict(self.collect(fake, telemetry=True))
+        self.assertEqual(fallback["vram_used"], 2 * GiB)
+        self.assertEqual(fallback["device"]["mem_used"], 2 * GiB)
+
+    def test_invalid_timestamp_only_sample_marks_engine_unavailable_not_idle(self):
+        fake = FakeNvml(
+            compute=[proc(100, GiB), proc(200, GiB)],
+            samples=[sample(100, 99, ts=None), sample(200, 42, ts=10)],
+        )
+        data = to_dict(self.collect(fake, telemetry=False))
+        by_pid = {p["pid"]: p for p in data["processes"]}
+        self.assertIsNone(by_pid[100]["gpu_pct"])
+        self.assertIsNone(by_pid[100]["engines"])
+        self.assertIn("invalid timestamp", by_pid[100]["engine_unavailable_reason"])
+        self.assertEqual(by_pid[200]["gpu_pct"], 42)
+
+        # A genuinely idle interval still reports 0.0 and empty engines.
+        idle = to_dict(self.collect(FakeNvml(compute=[proc(100, GiB)], samples=[]), telemetry=False))
+        self.assertEqual(idle["processes"][0]["gpu_pct"], 0.0)
+        self.assertEqual(idle["processes"][0]["engines"], {})
+
     def test_legacy_memory_fallback_clears_after_v2_recovers(self):
         fake = FakeNvml()
         fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=[
@@ -931,6 +970,80 @@ class UnattributedReportTests(unittest.TestCase):
         self.assertTrue(any("CPU inference" in n for n in known.notes))
         self.assertFalse(any("CPU inference" in n for n in unknown.notes))
         self.assertTrue(any("unknown" in n for n in unknown.notes))
+
+
+class NvmlCounterValidationTests(unittest.TestCase):
+    def _sample(self, fake):
+        with patch.object(linux, "N", fake), patch.object(linux, "is_wsl", return_value=False), \
+                patch.object(linux, "in_child_pid_namespace", return_value=False):
+            c = linux.LinuxCounters()
+            return c.sample(), c
+
+    def test_value_rejects_negative_boolean_and_non_finite_readings(self):
+        self.assertEqual(linux._value(0), 0)
+        self.assertEqual(linux._value(2 * GiB), 2 * GiB)
+        for bad in (None, -1, True, False, float("nan"), float("inf"), float("-inf"),
+                    NOT_AVAILABLE, 1 << 63, 10**400, "1024"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(linux._value(bad))
+
+    def test_invalid_device_memory_used_stays_unknown(self):
+        for bad_used in (NOT_AVAILABLE, -1, None, float("nan"), True):
+            with self.subTest(bad_used=bad_used):
+                fake = FakeNvml(used=bad_used)
+                (_procs, adapters), _c = self._sample(fake)
+                key = linux.pci_key("00000000:01:00.0")
+                self.assertIsNone(adapters[key].dedicated)
+
+    def test_invalid_per_process_utilization_marks_engine_unavailable_not_bogus(self):
+        key = linux.pci_key("00000000:01:00.0")
+        not_avail_u32 = 0xFFFFFFFF
+        for bad_sample in (
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=not_avail_u32, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=20, encUtil=not_avail_u32, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=20, encUtil=0, decUtil=101),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=-5, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=None, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=True, encUtil=0, decUtil=0),
+            SimpleNamespace(pid=100, timeStamp=10, smUtil=float("nan"), encUtil=0, decUtil=0),
+        ):
+            with self.subTest(bad_sample=bad_sample):
+                fake = FakeNvml(
+                    compute=[
+                        SimpleNamespace(pid=100, usedGpuMemory=GiB),
+                        SimpleNamespace(pid=200, usedGpuMemory=2 * GiB),
+                    ],
+                    samples=[
+                        bad_sample,
+                        SimpleNamespace(pid=200, timeStamp=10, smUtil=42, encUtil=5, decUtil=3),
+                    ],
+                )
+                (procs, _adapters), _c = self._sample(fake)
+                bad = procs[key][100]
+                self.assertNotIn("engine", bad.available)
+                self.assertEqual(bad.engines, {})
+                self.assertIn("0-100%", bad.engine_reason)
+                # Another healthy process in the same sample keeps its measured engines.
+                good = procs[key][200]
+                self.assertIn("engine", good.available)
+                self.assertEqual(good.engines["compute"], 42.0)
+                self.assertEqual(good.engines["encode"], 5.0)
+                self.assertEqual(good.engines["decode"], 3.0)
+
+    def test_malformed_utilization_timestamps_and_pids_are_skipped(self):
+        key = linux.pci_key("00000000:01:00.0")
+        fake = FakeNvml(
+            compute=[SimpleNamespace(pid=100, usedGpuMemory=GiB)],
+            samples=[
+                SimpleNamespace(pid=100, timeStamp=None, smUtil=99, encUtil=0, decUtil=0),
+                SimpleNamespace(pid=100, timeStamp=-1, smUtil=99, encUtil=0, decUtil=0),
+                SimpleNamespace(pid=True, timeStamp=50, smUtil=99, encUtil=0, decUtil=0),
+                SimpleNamespace(pid=100, timeStamp=25, smUtil=35, encUtil=0, decUtil=0),
+            ],
+        )
+        (procs, _adapters), counters = self._sample(fake)
+        self.assertEqual(procs[key][100].engines["compute"], 35.0)
+        self.assertEqual(counters._last_ts[key], 25)
 
 
 if __name__ == "__main__":
