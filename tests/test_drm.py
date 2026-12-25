@@ -1208,6 +1208,28 @@ class DrmEdgeCaseTests(unittest.TestCase):
             self.assertEqual(g.dedicated, 256 * 1024 * 1024)
             self.assertEqual(g.resident_gtt, 64 * 1024)
 
+    def test_negative_shared_line_does_not_cancel_positive_shared_in_counters(self):
+        base = (
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t9\n"
+            "drm-pdev:\tPDEV\n"
+            "drm-resident-vram:\t2048 KiB\n"
+            "drm-shared-vram:\t1024 KiB\n"
+            "drm-shared-gtt:\t-1024 KiB\n"
+            "drm-engine-gfx:\t0 ns\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            card, proc, counters = self._counters(Path(tmp), [(100, 5, base)])
+            busy = base.replace("PDEV", card.pdev).replace(
+                "drm-engine-gfx:\t0 ns", "drm-engine-gfx:\t250000000 ns"
+            )
+            _write_fd(proc, 100, 5, busy)
+            g = counters.sample()[0][card.key][100]
+            self.assertIsNone(g.shown_vram)
+            self.assertEqual(g.resident_vram, 2048 * 1024)
+            self.assertIn("engine", g.available)
+            self.assertAlmostEqual(g.gpu_pct, 25.0, places=1)
+
     def test_any_shared_buffer_leaves_the_process_unattributed(self):
         # drm-shared-* counts by preferred placement and drm-resident-* by current placement, so resident minus
         # shared is not this process's private memory. Any sharing at all: n/a, never a subtraction.
@@ -2699,6 +2721,123 @@ class AsahiTests(unittest.TestCase):
         self.assertIsNone(device.mem_used)
         self.assertIsNone(device.util_gpu)
         self.assertIsNone(device.temp)
+
+
+class DrmValidationTests(unittest.TestCase):
+    def test_parse_size_rejects_negative_and_trailing_tokens(self):
+        self.assertEqual(drm.parse_size("0"), 0)
+        self.assertEqual(drm.parse_size("2048 KiB"), 2048 * 1024)
+        for bad in ("-1", "-1024 KiB", "1024 KiB extra", "1024 B trailing", "1024 bytes"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(drm.parse_size(bad))
+
+    def test_negative_shared_size_cannot_cancel_out_and_bypass_provenance_gate(self):
+        text = (
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t7\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-resident-vram:\t2048 KiB\n"
+            "drm-resident-gtt:\t0 KiB\n"
+            "drm-resident-cpu:\t0 KiB\n"
+            "drm-shared-vram:\t1024 KiB\n"
+            "drm-shared-gtt:\t-1024 KiB\n"
+            "drm-shared-cpu:\t0 KiB\n"
+            "drm-engine-gfx:\t1000 ns\n"
+        )
+        info = drm.parse_fdinfo(text)
+        self.assertIsNotNone(info)
+        self.assertIsNone(info["shared"])
+
+    def test_negative_resident_and_client_id_stay_unknown(self):
+        amd = drm.parse_fdinfo(
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t-5\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-resident-vram:\t-2048 KiB\n"
+            "drm-resident-gtt:\t1024 KiB extra\n"
+            "drm-resident-cpu:\t0 KiB\n"
+            "drm-shared-vram:\t0 KiB\n"
+            "drm-shared-gtt:\t0 KiB\n"
+            "drm-shared-cpu:\t0 KiB\n"
+        )
+        self.assertIsNone(amd["client_id"])
+        self.assertIsNone(amd["vram"])
+        self.assertIsNone(amd["gtt"])
+
+        i915 = drm.parse_fdinfo(
+            "drm-driver:\ti915\n"
+            "drm-client-id:\t12\n"
+            "drm-pdev:\t0000:00:02.0\n"
+            "drm-resident-system0:\t-64 KiB\n"
+            "drm-shared-system0:\t0 KiB\n"
+            "drm-engine-render:\t0 ns\n"
+        )
+        self.assertIsNone(i915["gtt"])
+
+        xe = drm.parse_fdinfo(
+            "drm-driver:\txe\n"
+            "drm-client-id:\t12\n"
+            "drm-pdev:\t0000:03:00.0\n"
+            "drm-resident-vram0:\t-64 KiB\n"
+            "drm-resident-gtt:\t0 KiB\n"
+            "drm-resident-system:\t0 KiB\n"
+            "drm-shared-vram0:\t0 KiB\n"
+            "drm-shared-gtt:\t0 KiB\n"
+            "drm-shared-system:\t0 KiB\n"
+        )
+        self.assertIsNone(xe["vram"])
+
+    def test_parse_fdinfo_rejects_negative_and_non_ns_engine_counters(self):
+        base = (
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t7\n"
+            "drm-pdev:\t0000:01:00.0\n"
+            "drm-resident-vram:\t1024 KiB\n"
+            "drm-resident-gtt:\t0 KiB\n"
+            "drm-resident-cpu:\t0 KiB\n"
+            "drm-shared-vram:\t0 KiB\n"
+            "drm-shared-gtt:\t0 KiB\n"
+            "drm-shared-cpu:\t0 KiB\n"
+        )
+        for bad_line in (
+            "drm-engine-gfx:\t-500 ns\n",
+            "drm-engine-gfx:\t500 us\n",
+            "drm-engine-gfx:\t500 ms\n",
+            "drm-engine-gfx:\t500 ns extra\n",
+        ):
+            with self.subTest(bad_line=bad_line):
+                info = drm.parse_fdinfo(base + bad_line)
+                self.assertIsNone(info["engines"])
+
+        # Valid nanosecond and bare-integer counters still parse.
+        valid = drm.parse_fdinfo(base + "drm-engine-gfx:\t1500 NS\ndrm-engine-compute:\t250\n")
+        self.assertEqual(valid["engines"], {"gfx": 1500, "compute": 250})
+
+    def test_mapped_bytes_rejects_reversed_or_malformed_address_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_dir = Path(tmp) / "42"
+            pid_dir.mkdir()
+            maps = pid_dir / "maps"
+
+            maps.write_text(
+                "00001000-00003000 rw-s 00000000 00:06 10 /dev/dri/renderD128\n"
+                "00005000-00004000 rw-s 00000000 00:06 10 /dev/dri/renderD128\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(drm._mapped_bytes(tmp, 42, ("renderD128",)))
+
+            maps.write_text(
+                "00001000 rw-s 00000000 00:06 10 /dev/dri/renderD128\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(drm._mapped_bytes(tmp, 42, ("renderD128",)))
+
+            maps.write_text(
+                "00001000-00003000 rw-s 00000000 00:06 10 /dev/dri/renderD128\n"
+                "00004000-00005000 rw-s 00000000 00:06 10 /dev/dri/renderD128\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(drm._mapped_bytes(tmp, 42, ("renderD128",)), 0x3000)
 
 
 if __name__ == "__main__":
