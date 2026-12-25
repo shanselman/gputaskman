@@ -201,6 +201,45 @@ class LinuxCountersTests(unittest.TestCase):
         self.assertIsNone(data["vram_used"])
         self.assertIsNone(data["counter_status"])
 
+    def test_invalid_device_memory_does_not_leak_through_telemetry_fallback(self):
+        for bad_used in (NOT_AVAILABLE, float("nan"), -1, True):
+            with self.subTest(bad_used=bad_used):
+                data = to_dict(self.collect(FakeNvml(used=bad_used), telemetry=True))
+                self.assertIsNone(data["vram_used"])
+                self.assertIsNone(data["device"]["mem_used"])
+
+        zero = to_dict(self.collect(FakeNvml(used=0), telemetry=True))
+        self.assertEqual(zero["vram_used"], 0)
+        self.assertEqual(zero["device"]["mem_used"], 0)
+
+        # Valid telemetry fallback still works when adapter memory is unavailable.
+        fake = FakeNvml(used=2 * GiB)
+        fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=[
+            RuntimeError("adapter memory failed"),
+            RuntimeError("adapter legacy failed"),
+            SimpleNamespace(total=24 * GiB, used=2 * GiB, free=22 * GiB, reserved=0),
+        ])
+        fallback = to_dict(self.collect(fake, telemetry=True))
+        self.assertEqual(fallback["vram_used"], 2 * GiB)
+        self.assertEqual(fallback["device"]["mem_used"], 2 * GiB)
+
+    def test_invalid_timestamp_only_sample_marks_engine_unavailable_not_idle(self):
+        fake = FakeNvml(
+            compute=[proc(100, GiB), proc(200, GiB)],
+            samples=[sample(100, 99, ts=None), sample(200, 42, ts=10)],
+        )
+        data = to_dict(self.collect(fake, telemetry=False))
+        by_pid = {p["pid"]: p for p in data["processes"]}
+        self.assertIsNone(by_pid[100]["gpu_pct"])
+        self.assertIsNone(by_pid[100]["engines"])
+        self.assertIn("invalid timestamp", by_pid[100]["engine_unavailable_reason"])
+        self.assertEqual(by_pid[200]["gpu_pct"], 42)
+
+        # A genuinely idle interval still reports 0.0 and empty engines.
+        idle = to_dict(self.collect(FakeNvml(compute=[proc(100, GiB)], samples=[]), telemetry=False))
+        self.assertEqual(idle["processes"][0]["gpu_pct"], 0.0)
+        self.assertEqual(idle["processes"][0]["engines"], {})
+
     def test_legacy_memory_fallback_clears_after_v2_recovers(self):
         fake = FakeNvml()
         fake.nvmlDeviceGetMemoryInfo = Mock(side_effect=[

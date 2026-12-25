@@ -295,6 +295,10 @@ _INVALID_ENGINE_REASON = (
     "NVML per-process utilization counter was outside the supported 0-100% range; "
     "engine readings are unavailable for this sample."
 )
+_INVALID_TS_ENGINE_REASON = (
+    "NVML per-process utilization sample had an invalid timestamp; "
+    "engine readings are unavailable for this sample."
+)
 
 
 def _value(v) -> int | None:
@@ -402,28 +406,32 @@ class LinuxCounters:
         except Exception as error:
             return [], error
 
-    def _utilization(self, key: int, h) -> tuple[dict[int, object], Exception | None]:
-        """Latest utilization sample per PID since the previous call, and the error if NVML could not answer.
+    def _utilization(self, key: int, h) -> tuple[dict[int, object], set[int], Exception | None]:
+        """Latest utilization sample per PID since the previous call, PIDs that only had invalid-timestamp
+        samples, and the error if NVML could not answer.
 
         NVML_ERROR_NOT_FOUND is the only error that means no process ran since the last sample: that is a
         measured zero. Any other error leaves the engine load unknown, and the caller must not show it as 0."""
         try:
             samples = N.nvmlDeviceGetProcessUtilization(h, self._last_ts.get(key, 0))
         except Exception as error:
-            return {}, (None if _is_not_found(error) else error)
+            return {}, set(), (None if _is_not_found(error) else error)
         latest: dict[int, object] = {}
+        invalid_ts_pids: set[int] = set()
         for s in samples:
             pid = getattr(s, "pid", None)
             ts = getattr(s, "timeStamp", None)
             if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
                 continue
             if isinstance(ts, bool) or not isinstance(ts, int) or ts < 0:
+                invalid_ts_pids.add(pid)
                 continue
             if pid not in latest or ts > latest[pid].timeStamp:
                 latest[pid] = s
+        invalid_ts_pids -= latest.keys()
         if latest:
             self._last_ts[key] = max(s.timeStamp for s in latest.values())
-        return latest, None
+        return latest, invalid_ts_pids, None
 
     def sample(self) -> tuple[dict[int, dict[int, ProcGpu]], dict[int, AdapterGpu]]:
         procs: dict[int, dict[int, ProcGpu]] = defaultdict(dict)
@@ -474,13 +482,20 @@ class LinuxCounters:
                 elif g.attributed:
                     # A process in both lists reports the same allocation twice; don't double count.
                     g.dedicated = max(g.dedicated, float(used))
-            utilization, utilization_error = self._utilization(key, h)
+            utilization, invalid_ts_pids, utilization_error = self._utilization(key, h)
             if utilization_error is not None:
                 reason = _engine_unavailable_reason(utilization_error)
                 for g in per.values():  # unknown, not 0: same shape as pdh.py for invalid engine counters
                     g.engines.clear()
                     g.available.discard("engine")
                     g.engine_reason = reason
+            for pid in invalid_ts_pids:
+                if pid not in per:
+                    continue
+                g = per[pid]
+                g.engines.clear()
+                g.available.discard("engine")
+                g.engine_reason = _INVALID_TS_ENGINE_REASON
             for pid, s in utilization.items():
                 if pid not in per:
                     continue  # utilization for a process NVML no longer lists (or another PID namespace)

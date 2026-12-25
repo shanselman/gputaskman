@@ -467,6 +467,11 @@ class Collector:
         else:
             nvs = self.nvml.sample() if self.nvml.ok else []
             nv = select_nv_device(self.adapter, nvs, self.gpu_index, self.adapters)
+        if nv is not None:
+            if nv.mem_used is not None:
+                nv.mem_used = nvml_mod._valid_bytes(nv.mem_used)
+            if nv.mem_total is not None:
+                nv.mem_total = nvml_mod._valid_bytes(nv.mem_total)
         total = (((nv.mem_total or 0) if nv else 0) if BACKEND == "metal" else
                  (nv.mem_total if nv else 0) or (self.adapter.dedicated_vram if self.adapter else 0))
 
