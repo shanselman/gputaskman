@@ -1208,6 +1208,28 @@ class DrmEdgeCaseTests(unittest.TestCase):
             self.assertEqual(g.dedicated, 256 * 1024 * 1024)
             self.assertEqual(g.resident_gtt, 64 * 1024)
 
+    def test_negative_shared_line_does_not_cancel_positive_shared_in_counters(self):
+        base = (
+            "drm-driver:\tamdgpu\n"
+            "drm-client-id:\t9\n"
+            "drm-pdev:\tPDEV\n"
+            "drm-resident-vram:\t2048 KiB\n"
+            "drm-shared-vram:\t1024 KiB\n"
+            "drm-shared-gtt:\t-1024 KiB\n"
+            "drm-engine-gfx:\t0 ns\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            card, proc, counters = self._counters(Path(tmp), [(100, 5, base)])
+            busy = base.replace("PDEV", card.pdev).replace(
+                "drm-engine-gfx:\t0 ns", "drm-engine-gfx:\t250000000 ns"
+            )
+            _write_fd(proc, 100, 5, busy)
+            g = counters.sample()[0][card.key][100]
+            self.assertIsNone(g.shown_vram)
+            self.assertEqual(g.resident_vram, 2048 * 1024)
+            self.assertIn("engine", g.available)
+            self.assertAlmostEqual(g.gpu_pct, 25.0, places=1)
+
     def test_any_shared_buffer_leaves_the_process_unattributed(self):
         # drm-shared-* counts by preferred placement and drm-resident-* by current placement, so resident minus
         # shared is not this process's private memory. Any sharing at all: n/a, never a subtraction.
