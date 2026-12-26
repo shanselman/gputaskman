@@ -224,9 +224,11 @@ def _graphics_metric(process: dict, field: str) -> int | None:
         if not isinstance(category, dict) or field not in category:
             return None
         value = category[field]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < (1 << 64):
             return None  # not a byte count: unknown, not a partial sum
         total += int(value)
+        if not 0 <= total < (1 << 64):
+            return None
     return total
 
 
