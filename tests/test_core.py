@@ -1261,6 +1261,18 @@ class MemoryTests(unittest.TestCase):
         self.assertIn("PAGED", text)
         self.assertNotIn("gen=None", text)
 
+    def test_text_says_how_many_processes_the_table_leaves_out(self):
+        s = snapshot()
+        s.procs = [ProcRow(pid, f"app{pid}.exe", "app", ProcGpu(dedicated=(40 - pid) * MiB),
+                           ProcDetail(pid, f"app{pid}.exe")) for pid in range(1, 32)]
+        lines = to_text(s).splitlines()
+        last = next(i for i, line in enumerate(lines) if "app30.exe" in line)
+        self.assertEqual([line.strip() for line in lines[last + 1:]], ["1 more process(es); --json lists all."])
+        self.assertNotIn("app31.exe", "\n".join(lines))
+        self.assertEqual(len(to_dict(s)["processes"]), 31)
+        s.procs.pop()
+        self.assertNotIn("more process(es)", to_text(s))
+
     def test_text_shows_unavailable_device_metrics_without_fabricating_zeroes(self):
         s = snapshot()
         s.nv = NvDevice(index=0, util_gpu=0, power_w=2.4, pcie_tx_kbs=0, video_clock=656)

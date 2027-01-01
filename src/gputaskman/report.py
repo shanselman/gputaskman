@@ -410,6 +410,8 @@ def to_text(s: Snapshot, limit: int = 30) -> str:
                    f"{paged:>8} {pct:>5}  {p.inside}")
         if line := numa_line(s, p):
             out.append(" " * (w + 2) + line)
+    if len(shown) < len(s.procs):
+        out.append(f"{'':>{w}}  {len(s.procs) - len(shown)} more process(es); --json lists all.")
     if any(p.gpu.inferred_by == "consistent" for p in shown):
         out.append(INFERRED_NOTE)
     if any(p.gpu.mapped_estimate is not None and p.gpu.shown_vram is None for p in shown):
