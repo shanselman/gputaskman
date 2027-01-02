@@ -559,14 +559,19 @@ def _models_from_path_args(d: ProcDetail, held: tuple[str, ...] = ()) -> list[Ma
     found: list[MappedModel] = []
     seen: set[str] = set()
     cwd, cwd_checked = "", False
-    skip_next, hide_secret, positional = False, False, False
+    skip_next, hide_secret, more_secrets, positional = False, False, False, False
     for arg in cmd:
         if hide_secret:
             hide_secret = False
             continue
+        if more_secrets and not arg.startswith("-"):
+            continue
+        more_secrets = False
         key, sep, value = arg.partition("=")
         if is_secret_flag(key):
-            hide_secret, skip_next = not sep, False
+            hide_secret = not sep
+            more_secrets = not sep and key.replace("_", "-") == "--api-key"
+            skip_next = False
             continue
         if skip_next:
             skip_next = False
