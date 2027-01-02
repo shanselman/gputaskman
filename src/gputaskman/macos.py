@@ -89,10 +89,10 @@ def _first_number(*values) -> int | None:
 def _metric(*values) -> float | None:
     for value in values:
         if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and 0 <= value <= 0xFFFFFFFFFFFFFFFF and math.isfinite(value)):
+                and 0 <= value <= 100 and math.isfinite(value)):
             return value
         number = _number(value)
-        if number is not None:
+        if number is not None and 0 <= number <= 100:
             return number
     return None
 

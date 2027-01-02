@@ -126,6 +126,24 @@ class ParseTests(unittest.TestCase):
         dev = macos.parse_accelerator([amd])
         self.assertEqual((dev.allocated, dev.utilization), (None, None))
 
+    def test_out_of_range_utilization_metrics_fall_back_or_are_unknown(self):
+        entry = {"IOClass": "IntelAccelerator",
+                 "PerformanceStatistics": {"Device Utilization %": 101, "GPU Activity(%)": 42.5}}
+        self.assertEqual(macos.parse_accelerator([entry]).utilization, 42.5)
+        bad = {"IOClass": "AMDRadeon",
+               "PerformanceStatistics": {"Device Utilization %": 0xFFFFFFFF,
+                                         "GPU Activity(%)": b"\xff\xff\xff\xff",
+                                         "Renderer Utilization %": 101,
+                                         "Tiler Utilization %": -1}}
+        dev = macos.parse_accelerator([bad])
+        self.assertEqual((dev.utilization, dev.renderer, dev.tiler), (None, None, None))
+        valid = {"IOClass": "AGXAcceleratorG16G",
+                 "PerformanceStatistics": {"Device Utilization %": 0,
+                                           "Renderer Utilization %": 100.0,
+                                           "Tiler Utilization %": "100"}}
+        dev = macos.parse_accelerator([valid])
+        self.assertEqual((dev.utilization, dev.renderer, dev.tiler), (0, 100.0, 100))
+
     def test_intel_gart_total_is_not_physical_ram_or_fallback_total(self):
         entry = {"IOClass": "IntelAccelerator", "PerformanceStatistics": {"gartUsedBytes": 123}}
         with patch.object(macos, "physical_memory", return_value=16 * GiB):
