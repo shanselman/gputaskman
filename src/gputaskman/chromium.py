@@ -97,7 +97,8 @@ def _linux_stat(pid: int) -> tuple[int, str, str] | None:
 
 def _linux_name(pid: int, comm_fallback: str) -> str:
     try:
-        return os.path.basename(os.readlink(f"/proc/{pid}/exe")) or comm_fallback
+        target = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+        return os.path.basename(target) or comm_fallback
     except OSError:
         return comm_fallback
 

@@ -502,6 +502,21 @@ class UnixReaderTests(unittest.TestCase):
                 patch("gputaskman.chromium._linux_created", return_value=100.0):
             self.assertIsNone(read_linux_process_link(42))
 
+    def test_linux_reader_strips_deleted_suffix_from_exe(self):
+        with patch("gputaskman.chromium._linux_stat", side_effect=[(2000, "100", "electron")] * 2), \
+                patch("os.readlink", return_value="/opt/Slack/electron (deleted)"), \
+                patch("gputaskman.chromium._linux_created", return_value=100.0):
+            link = read_linux_process_link(3000)
+        self.assertIsNotNone(link)
+        self.assertEqual(link.name, "electron")
+        ancestry = resolve_ancestry(
+            3000, "electron", 100.0,
+            {3000: link, 2000: ProcessLink("Slack", 90.0, 1)}.get,
+            linux_comm=True,
+        )
+        self.assertIsNotNone(ancestry)
+        self.assertEqual(ancestry.lines(), ["Parent · Slack [2000]"])
+
     def test_missing_libproc_omits_ancestry(self):
         with patch("gputaskman.chromium._macos_libproc", side_effect=OSError):
             self.assertIsNone(read_macos_process_link(42))
