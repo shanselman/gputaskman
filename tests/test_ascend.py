@@ -252,6 +252,27 @@ class AscendTests(unittest.TestCase):
         self.assertIn("process memory unavailable", snap.counter_status)
         c.ascend.read_device.assert_called_once_with(chip, 0)
 
+    def test_parse_info_rejects_partial_memory_tokens_overflow_and_omitted_aicore_numerator(self):
+        for cell in ("0 12.5 / 100", "0 -12 / 100", "0 12 / 100.5", "0 12 / 100GB", "0 12 / 100\u0667"):
+            with self.subTest(cell=cell):
+                (row,) = ascend.parse_info(
+                    f"| 0 310P3 | OK | NA 45 0 / 0 |\n| 0 0 | 0000:0a:00.0 | {cell} |\n"
+                )
+                self.assertEqual((row["mem_used"], row["mem_total"]), (None, None))
+                self.assertEqual(row["aicore"], 0)
+
+        (row_omitted,) = ascend.parse_info(
+            "| 0 310P3 | OK | NA 45 0 / 0 |\n| 0 0 | 0000:0a:00.0 | 1522 / 9999999999999999 |\n"
+        )
+        self.assertEqual((row_omitted["aicore"], row_omitted["mem_used"], row_omitted["mem_total"]),
+                         (None, None, None))
+
+        (row_overflow,) = ascend.parse_info(
+            "| 0 310P3 | OK | NA 45 0 / 0 |\n| 0 0 | 0000:0a:00.0 | 5 99999999999999 / 99999999999999 |\n"
+        )
+        self.assertEqual((row_overflow["aicore"], row_overflow["mem_used"], row_overflow["mem_total"]),
+                         (5, None, None))
+
 
 if __name__ == "__main__":
     unittest.main()
