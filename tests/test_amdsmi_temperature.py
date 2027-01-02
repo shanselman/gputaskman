@@ -130,6 +130,21 @@ class EdgeTemperatureSentinelTests(unittest.TestCase):
         s_ok = p_ok.sample()
         self.assertEqual((s_ok.util_gpu, s_ok.util_mem, s_ok.power_w), (0, 100, 42))
 
+    def test_power_info_rejects_u16_sentinel_and_falls_back_to_metrics_for_util_mem(self):
+        api = SimpleNamespace(
+            amdsmi_init=lambda: None,
+            amdsmi_shut_down=lambda: None,
+            amdsmi_get_processor_handles=lambda: ["gpu"],
+            amdsmi_get_gpu_device_bdf=lambda _h: "0000:03:00.0",
+            amdsmi_get_gpu_activity=lambda _h: {"gfx_activity": 25, "umc_activity": 0xFFFF},
+            amdsmi_get_power_info=lambda _h: {"current_socket_power": 0xFFFF, "average_socket_power": 42},
+            amdsmi_get_gpu_metrics_info=lambda _h: {"average_umc_activity": 15},
+        )
+        p = AmdSmi(amd_adapter(), [amd_adapter()], api)
+        self.addCleanup(p.close)
+        s = p.sample()
+        self.assertEqual((s.power_w, s.util_gpu, s.util_mem), (42, 25, 15))
+
 
 if __name__ == "__main__":
     unittest.main()

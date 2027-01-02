@@ -92,18 +92,28 @@ def parse_info(text: str) -> list[dict]:
             if not hm:
                 head = None
                 continue
-            mt = re.search(r"(?<![0-9])([0-9]{1,15})\s*/\s*([0-9]{1,15})(?![0-9])", cells[2])
+            mt = re.search(r"(?<!\S)([0-9]{1,15})\s*/\s*([0-9]{1,15})(?!\S)", cells[2])
+            mem_used = int(mt.group(1)) if mt else None
+            mem_total = int(mt.group(2)) if mt else None
+            if mem_used is not None and mem_used * _MB >= (1 << 63):
+                mem_used = None
+            if mem_total is not None and mem_total * _MB >= (1 << 63):
+                mem_total = None
             ht = head[2].split()
             ct = cells[2].split()
-            aicore_ok = bool(ct and _ASCII_INT_RE.fullmatch(ct[0]) and (mt is None or mt.start() > 0))
+            aicore_ok = bool(
+                ct and _ASCII_INT_RE.fullmatch(ct[0])
+                and (mt is None or mt.start() > 0)
+                and not (len(ct) > 1 and ct[1].startswith("/"))
+            )
             chips.append({
                 "npu": int(hm.group(1)), "name": hm.group(2),
                 "health": head[1], "power": ht[0] if ht else None,
                 "temp": int(ht[1]) if len(ht) > 1 and _ASCII_SIGNED_INT_RE.fullmatch(ht[1]) else None,
                 "chip": int(m.group(1)), "device": int(m.group(2)), "bus": cells[1],
                 "aicore": int(ct[0]) if aicore_ok else None,
-                "mem_used": int(mt.group(1)) if mt else None,
-                "mem_total": int(mt.group(2)) if mt else None,
+                "mem_used": mem_used,
+                "mem_total": mem_total,
             })
             head = None
         # A tail-shaped row (chip and device ids, then a PCI-like cell) is never a head, even when its

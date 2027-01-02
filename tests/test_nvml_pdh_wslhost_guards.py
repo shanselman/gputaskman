@@ -143,6 +143,52 @@ class NvmlPdhWslhostGuardsTests(unittest.TestCase):
             (0, 100, 0, 100, 0, 0, 4, 16, 0.0, 350.0),
         )
 
+    def test_nvml_rejects_uint32_sentinel_for_temp_clocks_and_pcie_throughput(self):
+        sentinel = (1 << 32) - 1
+        api = SimpleNamespace(
+            NVML_TEMPERATURE_GPU=0,
+            NVML_CLOCK_SM=0,
+            NVML_CLOCK_MEM=1,
+            NVML_CLOCK_VIDEO=2,
+            NVML_PCIE_UTIL_RX_BYTES=0,
+            NVML_PCIE_UTIL_TX_BYTES=1,
+            nvmlMemory_v2=2,
+            nvmlInit=lambda: None,
+            nvmlShutdown=lambda: None,
+            nvmlDeviceGetCount=lambda: 1,
+            nvmlDeviceGetHandleByIndex=lambda _i: "h0",
+            nvmlSystemGetDriverVersion=lambda: "550.0",
+            nvmlSystemGetCudaDriverVersion_v2=lambda: 12040,
+            nvmlDeviceGetName=lambda _h: "GPU",
+            nvmlDeviceGetPciInfo=lambda _h: SimpleNamespace(busId=b"0000:01:00.0"),
+            nvmlDeviceGetDriverModel=lambda _h: (0, 0),
+            nvmlDeviceGetMemoryInfo=lambda *_a: None,
+            nvmlDeviceGetUtilizationRates=lambda _h: None,
+            nvmlDeviceGetEncoderUtilization=lambda _h: None,
+            nvmlDeviceGetDecoderUtilization=lambda _h: None,
+            nvmlDeviceGetTemperature=lambda _h, _s: sentinel,
+            nvmlDeviceGetPowerUsage=lambda _h: None,
+            nvmlDeviceGetEnforcedPowerLimit=lambda _h: None,
+            nvmlDeviceGetFanSpeed=lambda _h: None,
+            nvmlDeviceGetPerformanceState=lambda _h: None,
+            nvmlDeviceGetClockInfo=lambda _h, _c: sentinel,
+            nvmlDeviceGetMaxClockInfo=lambda _h, _c: sentinel,
+            nvmlDeviceGetPcieThroughput=lambda _h, _c: sentinel,
+            nvmlDeviceGetCurrPcieLinkGeneration=lambda _h: None,
+            nvmlDeviceGetCurrPcieLinkWidth=lambda _h: None,
+            nvmlDeviceGetCurrentClocksEventReasons=lambda _h: None,
+            nvmlDeviceGetCurrentClocksThrottleReasons=lambda _h: None,
+            nvmlDeviceGetCudaComputeCapability=lambda _h: None,
+        )
+        with patch.object(nvml_mod, "N", api):
+            reader = nvml_mod.Nvml()
+            try:
+                dev = reader.sample()[0]
+            finally:
+                reader.close()
+        for field in ("temp", "sm_clock", "sm_clock_max", "mem_clock", "video_clock", "pcie_rx_kbs", "pcie_tx_kbs"):
+            self.assertIsNone(getattr(dev, field), f"{field} should be None")
+
 
 if __name__ == "__main__":
     unittest.main()

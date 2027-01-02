@@ -207,16 +207,16 @@ class AmdSmi:
             d.util_mem = _valid_pct(_number(activity.get("umc_activity")))
         power = self._call("amdsmi_get_power_info", self.handle)
         if isinstance(power, dict):
-            p = _valid_metric(_number(power.get("socket_power")))
+            p = _valid_u16_power(_number(power.get("socket_power")))
             if p is None:
-                p = _valid_metric(_number(power.get("current_socket_power")))
+                p = _valid_u16_power(_number(power.get("current_socket_power")))
             if p is None:
-                p = _valid_metric(_number(power.get("average_socket_power")))
+                p = _valid_u16_power(_number(power.get("average_socket_power")))
             d.power_w = p
             pl = _number(power.get("power_limit"))
             if pl is not None and pl > 0 and pl not in ((1 << 32) - 1, (1 << 64) - 1):
                 d.power_limit_w = pl
-        if d.power_w is None or d.util_gpu is None:
+        if d.power_w is None or d.util_gpu is None or d.util_mem is None:
             metrics = self._call("amdsmi_get_gpu_metrics_info", self.handle)
             if isinstance(metrics, dict):
                 if d.power_w is None:
