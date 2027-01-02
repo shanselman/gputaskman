@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from pathlib import Path
@@ -1308,6 +1309,32 @@ class DrmEdgeCaseTests(unittest.TestCase):
             (hwmon / "power1_average").unlink()
             (hwmon / "power1_input").write_text("0\n")
             self.assertEqual(drm.read_device(_card(dev, "0000:03:00.0"), 0).power_w, 0.0)  # measured 0 stays 0
+
+    def test_out_of_range_sysfs_metrics_are_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = Path(tmp) / "device"
+            hwmon = dev / "hwmon" / "hwmon0"
+            hwmon.mkdir(parents=True)
+            card = _card(dev, "0000:03:00.0")
+            for bad in ("101\n", "-1\n"):
+                (dev / "gpu_busy_percent").write_text(bad)
+                (dev / "mem_busy_percent").write_text(bad)
+                reading = drm.read_device(card, 0)
+                self.assertIsNone(reading.util_gpu)
+                self.assertIsNone(reading.util_mem)
+            (hwmon / "power1_average").write_text("-1000000\n")
+            (hwmon / "power1_input").write_text("42000000\n")
+            (hwmon / "power1_cap").write_text("-5000000\n")
+            reading = drm.read_device(card, 0)
+            self.assertEqual(reading.power_w, 42.0)
+            self.assertIsNone(reading.power_limit_w)
+            (hwmon / "fan1_max").write_text("2000\n")
+            for bad_fan in ("-100\n", "2500\n"):
+                (hwmon / "fan1_input").write_text(bad_fan)
+                self.assertIsNone(drm.read_device(card, 0).fan)
+            (hwmon / "freq1_input").write_text("-500000000\n")
+            radeon = replace(card, driver="radeon")
+            self.assertIsNone(drm.read_device(radeon, 0).gfx_clock)
 
     def test_vcn_major_from_ip_discovery(self):
         with tempfile.TemporaryDirectory() as tmp:

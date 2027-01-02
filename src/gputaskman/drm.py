@@ -583,9 +583,14 @@ def _milli(path: str) -> int | None:
     return None if value is None else value // 1000
 
 
+def _percent(path: str) -> int | None:
+    value = _int(path)
+    return value if value is not None and 0 <= value <= 100 else None
+
+
 def _microwatts(path: str) -> float | None:
     value = _int(path)
-    return None if value is None else value / 1_000_000
+    return value / 1_000_000 if value is not None and value >= 0 else None
 
 
 def _hwmon_temp(hwmon: str, *, intel: bool = False) -> int | None:
@@ -717,7 +722,7 @@ def read_device(card: DrmCard, index: int) -> DeviceTelemetry:
         return DeviceTelemetry(
             index=index, name=card.name, pci_bus=card.pdev, driver_model=card.driver,
             source="AMD sysfs", temp=_milli(os.path.join(hwmon, "temp1_input")) if hwmon else None,
-            gfx_clock=frequency // 1_000_000 if frequency is not None else None, throttle=None,
+            gfx_clock=frequency // 1_000_000 if frequency is not None and frequency >= 0 else None, throttle=None,
         )
     dev = DeviceTelemetry(
         index=index,
@@ -727,11 +732,11 @@ def read_device(card: DrmCard, index: int) -> DeviceTelemetry:
         source="AMD sysfs" if not card.intel else "Intel sysfs",
         mem_total=_int(os.path.join(d, "mem_info_vram_total")) if not card.intel else (card.vram_total or None),
         mem_used=_int(os.path.join(d, "mem_info_vram_used")) if not card.intel else card.vram_used,
-        util_gpu=_int(os.path.join(d, "gpu_busy_percent")) if not card.intel else None,
+        util_gpu=_percent(os.path.join(d, "gpu_busy_percent")) if not card.intel else None,
         # i915/xe have no gpu_busy_percent, engine busy nodes, or memory sysfs: card-level GPU% stays
         # unknown (per-process engine deltas are the live signal); used memory is stamped in by
         # DrmCounters (sum of the card's clients' local bytes).
-        util_mem=None if card.intel else _int(os.path.join(d, "mem_busy_percent")),
+        util_mem=None if card.intel else _percent(os.path.join(d, "mem_busy_percent")),
     )
     if hwmon:
         dev.temp = _hwmon_temp(hwmon, intel=card.intel)
@@ -752,8 +757,10 @@ def read_device(card: DrmCard, index: int) -> DeviceTelemetry:
             dev.power_limit_w = _microwatts(os.path.join(hwmon, "power1_cap"))
         fan_input = _int(os.path.join(hwmon, "fan1_input"))
         fan_max = _int(os.path.join(hwmon, "fan1_max"))
-        if fan_input is not None and fan_max is not None and fan_max > 0:
-            dev.fan = int(round(100 * fan_input / fan_max))
+        if fan_input is not None and fan_max is not None and fan_input >= 0 and fan_max > 0:
+            pct = int(round(100 * fan_input / fan_max))
+            if pct <= 100:
+                dev.fan = pct
         dev.gfx_clock = _hwmon_clock(hwmon, "sclk")
         dev.mem_clock = _hwmon_clock(hwmon, "mclk")
     if card.intel:
