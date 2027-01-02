@@ -1329,7 +1329,7 @@ class DrmEdgeCaseTests(unittest.TestCase):
             self.assertEqual(reading.power_w, 42.0)
             self.assertIsNone(reading.power_limit_w)
             (hwmon / "fan1_max").write_text("2000\n")
-            for bad_fan in ("-100\n", "2500\n"):
+            for bad_fan in ("-100\n", "2001\n", "2500\n"):
                 (hwmon / "fan1_input").write_text(bad_fan)
                 self.assertIsNone(drm.read_device(card, 0).fan)
             (hwmon / "freq1_input").write_text("-500000000\n")

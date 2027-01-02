@@ -757,10 +757,8 @@ def read_device(card: DrmCard, index: int) -> DeviceTelemetry:
             dev.power_limit_w = _microwatts(os.path.join(hwmon, "power1_cap"))
         fan_input = _int(os.path.join(hwmon, "fan1_input"))
         fan_max = _int(os.path.join(hwmon, "fan1_max"))
-        if fan_input is not None and fan_max is not None and fan_input >= 0 and fan_max > 0:
-            pct = int(round(100 * fan_input / fan_max))
-            if pct <= 100:
-                dev.fan = pct
+        if fan_input is not None and fan_max is not None and 0 <= fan_input <= fan_max and fan_max > 0:
+            dev.fan = int(round(100 * fan_input / fan_max))
         dev.gfx_clock = _hwmon_clock(hwmon, "sclk")
         dev.mem_clock = _hwmon_clock(hwmon, "mclk")
     if card.intel:
