@@ -1571,6 +1571,23 @@ class PathArgumentTests(unittest.TestCase):
         # argv[0] may itself name a model-like executable; it is not an argument.
         self.assertEqual(_models_from_path_args(ProcDetail(123, cmdline=[str(self.path)])), [])
 
+    def test_multi_value_api_key_values_are_not_fallback_candidates(self):
+        real = self.root / "real.gguf"
+        real.write_bytes(self.path.read_bytes())
+        for flag in ("--api-key", "--api_key"):
+            for args in (
+                [flag, "first-secret", self.path, "--port", "8000", real],
+                [flag, "first-secret", self.path, "--", real],
+            ):
+                with self.subTest(args=args), patch("gputaskman.procinfo.os.stat", wraps=os.stat) as probe:
+                    found = _models_from_path_args(self.detail(*args))
+                    self.assertEqual([m.path for m in found], [str(real)])
+                    self.assertEqual(probe.call_count, 1)
+        with patch("gputaskman.procinfo.os.stat", wraps=os.stat) as probe:
+            found = _models_from_path_args(self.detail("--api-key-file", self.path, real))
+            self.assertEqual([m.path for m in found], [str(real)])
+            self.assertEqual(probe.call_count, 1)
+
     def test_unobserved_model_residency_is_unknown_but_measured_zero_is_preserved(self):
         detail = self.detail("--model", self.path)
         self.scan(detail)
