@@ -262,12 +262,18 @@ def _numa(b: dict | None, a: dict | None, cb: dict | None = None, ca: dict | Non
     return {"cpu_bytes": cpu, "hbm_bytes": hbm}
 
 
+def _measured_get(d: dict | None, k: str):
+    if k == "vram_bytes" and isinstance(d, dict) and d.get("vram_attributed") is False:
+        return None
+    return _get(d, k)
+
+
 def _proc(b: dict | None, a: dict | None, how: str, cb: dict | None = None, ca: dict | None = None) -> dict:
     p = a or b or {}
     return {
         "name": _text(p.get("name")), "host": _text(p.get("host")), "match": how,
         "pid_before": _num(_get(b, "pid")), "pid_after": _num(_get(a, "pid")),
-        "measured": {k: change(_get(b, k), _get(a, k)) for k in MEASURED},
+        "measured": {k: change(_measured_get(b, k), _measured_get(a, k)) for k in MEASURED},
         "inferred": {"vram_inferred_bytes": change(_get(b, "vram_inferred_bytes"), _get(a, "vram_inferred_bytes"))},
         "numa": _numa(b, a, cb, ca),
         "runtime": _runtime(b, a),

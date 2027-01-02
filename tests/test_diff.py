@@ -884,6 +884,28 @@ class LoadAndCliTests(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_unattributed_vram_bytes_is_ignored_in_diff(self):
+        before = {
+            "taken": 1, "gpu": "RTX", "backend": "wddm",
+            "vram_total": 16 * GiB, "vram_used": 4 * GiB,
+            "processes": [
+                {"pid": 10, "name": "worker", "vram_attributed": False, "vram_bytes": 4 * GiB},
+                {"pid": 11, "name": "legacy", "vram_bytes": 2 * GiB},
+            ],
+        }
+        after = {
+            "taken": 2, "gpu": "RTX", "backend": "wddm",
+            "vram_total": 16 * GiB, "vram_used": 4 * GiB,
+            "processes": [
+                {"pid": 10, "name": "worker", "vram_attributed": True, "vram_bytes": 1 * GiB},
+                {"pid": 11, "name": "legacy", "vram_bytes": 3 * GiB},
+            ],
+        }
+        result = diff(before, after)
+        by_name = {p["name"]: p["measured"]["vram_bytes"] for p in result["processes"]}
+        self.assertEqual(by_name["worker"], {"before": None, "after": GiB, "delta": None})
+        self.assertEqual(by_name["legacy"], {"before": 2 * GiB, "after": 3 * GiB, "delta": GiB})
+
 
 if __name__ == "__main__":
     unittest.main()
